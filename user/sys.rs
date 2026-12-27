@@ -3,6 +3,7 @@
 
 use core::arch::asm;
 use core::fmt;
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 #[path = "../src/fs.rs"]
 pub mod fs;
@@ -44,6 +45,15 @@ pub fn write(bytes: &[u8]) -> Result<(), Error> {
     syscall(WRITE, [bytes.as_ptr().addr(), bytes.len(), 0, 0]).map(|_| ())
 }
 
+/// A huge zeroed buffer. Each part takes real memory only once it is touched.
+/// There is only one, so a second call panics.
+pub fn memory() -> &'static mut [u8] {
+    static TAKEN: AtomicBool = AtomicBool::new(false);
+    assert!(!TAKEN.swap(true, Relaxed));
+    // SAFETY: the kernel adds memory from this address on by itself; the stack is far above.
+    unsafe { core::slice::from_raw_parts_mut(0x30_0000_0000 as *mut u8, 32 << 30) }
+}
+
 pub fn sleep_ms(ms: usize) {
     let _ = syscall(SLEEP, [ms, 0, 0, 0]);
 }
@@ -56,6 +66,18 @@ pub fn read_key() -> Option<u8> {
 /// Fills the start of `buf` and returns the file's size.
 pub fn read_file(name: &str, buf: &mut [u8]) -> Result<usize, Error> {
     syscall(READ_FILE, [name.as_ptr().addr(), name.len(), buf.as_mut_ptr().addr(), buf.len()])
+}
+
+/// Reads a whole file into memory(), or ends the program with a message.
+pub fn load(name: &str) -> &'static [u8] {
+    let memory = memory();
+    match read_file(name, memory) {
+        Ok(size) => &memory[..size],
+        Err(error) => {
+            crate::println!("{name}: {}", error.text());
+            exit()
+        }
+    }
 }
 
 pub fn write_file(name: &str, data: &[u8]) -> Result<(), Error> {
@@ -117,6 +139,7 @@ macro_rules! print {
 
 #[macro_export]
 macro_rules! println {
+    () => { $crate::print!("\n") };
     ($($arg:tt)*) => { $crate::print!("{}\n", format_args!($($arg)*)) };
 }
 

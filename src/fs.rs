@@ -1,32 +1,48 @@
 //! The file system. tools/mkdisk.rs and user/sys.rs use this same file, so it depends on nothing else.
 //!
-//! Sector 0 holds MAGIC, sectors 1 to 8 the directory, then every file has its own fixed 64 KB area.
-// shortcut: at most 64 files of 64 KB; needs block allocation when either limit hurts
+//! Block 0 holds MAGIC and the place of the directory. A file is one unbroken run of blocks, and
+//! whatever the directory does not mention is free. New data never touches old data: the directory
+//! changes last, in one block, so after a crash a file is either the old or the new one.
 
-pub const SECTOR_SIZE: usize = 512;
-pub type Sector = [u8; SECTOR_SIZE];
+pub const BLOCK_SIZE: usize = 4096;
+pub type Block = [u8; BLOCK_SIZE];
 
-pub const MAGIC: &[u8] = b"PELOS FS 1";
-pub const MAX_SIZE: usize = FILE_SECTORS * SECTOR_SIZE;
-pub const DISK_SIZE: usize = (FILES_START + MAX_FILES * FILE_SECTORS) * SECTOR_SIZE;
+pub const MAGIC: &[u8; 16] = b"PELOS FS 3\0\0\0\0\0\0";
 
-const MAX_FILES: usize = 64;
-const FILE_SECTORS: usize = 128;
-const FILES_START: usize = 1 + MAX_FILES / ENTRIES_PER_SECTOR;
+pub const NAME_SIZE: usize = 112;
+const ENTRIES_PER_BLOCK: usize = BLOCK_SIZE / size_of::<Entry>();
 
-// A directory entry is a zero-padded name, a 4-byte little-endian size and 4 zero bytes. An empty name marks a free entry.
-const ENTRY_SIZE: usize = 64;
-pub const NAME_SIZE: usize = 56;
-const ENTRIES_PER_SECTOR: usize = SECTOR_SIZE / ENTRY_SIZE;
-type Entry = [u8; ENTRY_SIZE];
+/// A directory entry. An empty name marks a free one. The numbers are little-endian.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Entry {
+    name: [u8; NAME_SIZE],
+    file: File,
+}
 
-/// A disk with a buffer for one sector. None means the device reported an error.
+/// Where a file's data is. Block 0 describes the directory in the same way.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct File {
+    start: usize,
+    pub size: usize,
+}
+
+impl File {
+    fn end(&self) -> usize {
+        self.start + self.size.div_ceil(BLOCK_SIZE)
+    }
+}
+
+/// A disk with a buffer for one block, aligned to 8 bytes. None means the device reported an error.
 pub trait Disk {
-    fn buffer(&mut self) -> &mut Sector;
+    /// The number of blocks.
+    fn size(&self) -> usize;
+    fn buffer(&mut self) -> &mut Block;
     /// Fills the buffer from the disk.
-    fn read(&mut self, sector: usize) -> Option<()>;
+    fn read(&mut self, block: usize) -> Option<()>;
     /// Stores the buffer on the disk.
-    fn write(&mut self, sector: usize) -> Option<()>;
+    fn write(&mut self, block: usize) -> Option<()>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,7 +62,7 @@ impl Error {
         match self {
             Error::NotFound => "dosya bulunamadı",
             Error::BadName => "geçersiz ad",
-            Error::TooBig => "en fazla 64 KB",
+            Error::TooBig => "dosya çok büyük",
             Error::Full => "disk dolu",
             Error::Disk => "disk hatası",
             Error::NoDisk => "disk yok",
@@ -69,107 +85,195 @@ impl Error {
 
 pub struct Fs<D> {
     disk: D,
+    /// The block in the disk's buffer; 0 for none.
+    loaded: usize,
+    directory: File,
 }
 
 impl<D: Disk> Fs<D> {
     /// None means the disk does not hold this file system.
     pub fn mount(mut disk: D) -> Option<Fs<D>> {
         disk.read(0)?;
-        disk.buffer().starts_with(MAGIC).then_some(Fs { disk })
+        let buffer = disk.buffer();
+        if !buffer.starts_with(MAGIC) {
+            return None;
+        }
+        // SAFETY: the buffer is aligned and long enough, and every bit pattern is a valid File.
+        let directory = unsafe { *buffer.as_ptr().add(MAGIC.len()).cast::<File>() };
+        Some(Fs { disk, loaded: 0, directory })
     }
 
     /// Calls `f` with every file's name and size.
     pub fn list(&mut self, mut f: impl FnMut(&[u8], usize)) -> Result<(), Error> {
-        for id in 0..MAX_FILES {
+        for id in 0..self.entries() {
             let entry = self.entry(id)?;
-            if entry[0] != 0 {
-                f(name(entry), size(entry));
+            if entry.name[0] != 0 {
+                f(name(entry), entry.file.size);
             }
         }
         Ok(())
     }
 
-    /// Fills the start of `buf` and returns the file's size.
-    pub fn read(&mut self, file: &[u8], buf: &mut [u8; MAX_SIZE]) -> Result<usize, Error> {
-        let id = self.find(file)?;
-        let size = size(self.entry(id)?);
-        let data = buf.get_mut(..size).ok_or(Error::Disk)?;
-        for (i, chunk) in data.chunks_mut(SECTOR_SIZE).enumerate() {
-            self.disk.read(first_sector(id) + i).ok_or(Error::Disk)?;
-            chunk.copy_from_slice(&self.disk.buffer()[..chunk.len()]);
-        }
-        Ok(size)
+    pub fn open(&mut self, name: &[u8]) -> Result<File, Error> {
+        let id = self.find(name)?;
+        Ok(self.entry(id)?.file)
     }
 
-    /// Creates the file or replaces its contents.
-    // shortcut: replaces in place, so a power cut in the middle leaves a mix of old and new data
-    pub fn write(&mut self, file: &[u8], data: &[u8]) -> Result<(), Error> {
-        if file.is_empty() || file.len() > NAME_SIZE || file.iter().any(|&byte| byte <= b' ' || byte == 0x7f) {
-            return Err(Error::BadName);
-        }
-        if data.len() > MAX_SIZE {
-            return Err(Error::TooBig);
-        }
-        let id = match self.find(file) {
-            Err(Error::NotFound) => self.find_entry(b"")?.ok_or(Error::Full)?,
+    /// The file's bytes from `offset` up to the end of that block.
+    pub fn data(&mut self, file: File, offset: usize) -> Result<&[u8], Error> {
+        let rest = file.size.checked_sub(offset).ok_or(Error::Disk)?;
+        self.load(file.start + offset / BLOCK_SIZE)?;
+        let data = &self.disk.buffer()[offset % BLOCK_SIZE..];
+        Ok(&data[..rest.min(data.len())])
+    }
+
+    /// Creates the file or replaces its contents. `fill` gets each part's place in the file.
+    pub fn write(
+        &mut self,
+        name: &[u8],
+        size: usize,
+        mut fill: impl FnMut(usize, &mut [u8]) -> Option<()>,
+    ) -> Result<(), Error> {
+        check(name)?;
+        let id = match self.find(name) {
+            Err(Error::NotFound) => match self.find_entry(b"")? {
+                Some(id) => id,
+                None => self.grow_directory()?,
+            },
             found => found?,
         };
-        for (i, chunk) in data.chunks(SECTOR_SIZE).enumerate() {
+        let file = self.find_space(size)?;
+        for offset in (0..size).step_by(BLOCK_SIZE) {
+            self.loaded = 0;
             let buffer = self.disk.buffer();
             buffer.fill(0);
-            buffer[..chunk.len()].copy_from_slice(chunk);
-            self.disk.write(first_sector(id) + i).ok_or(Error::Disk)?;
+            fill(offset, &mut buffer[..(size - offset).min(BLOCK_SIZE)]).ok_or(Error::BadAddress)?;
+            self.store(file.start + offset / BLOCK_SIZE)?;
         }
-        // The entry goes last, so a new file appears only once its data is on the disk.
-        self.set_entry(id, file, data.len())
+        self.set_entry(id, name, file)
     }
 
-    pub fn remove(&mut self, file: &[u8]) -> Result<(), Error> {
-        let id = self.find(file)?;
-        self.set_entry(id, b"", 0)
+    pub fn remove(&mut self, name: &[u8]) -> Result<(), Error> {
+        let id = self.find(name)?;
+        self.set_entry(id, b"", File { start: 0, size: 0 })
     }
 
-    fn find(&mut self, file: &[u8]) -> Result<usize, Error> {
-        if file.is_empty() {
+    /// Renames a file and replaces any file that has the new name.
+    pub fn rename(&mut self, old: &[u8], new: &[u8]) -> Result<(), Error> {
+        check(new)?;
+        let id = self.find(old)?;
+        let file = self.entry(id)?.file;
+        let replaced = self.find_entry(new)?;
+        self.set_entry(id, new, file)?;
+        match replaced {
+            Some(other) if other != id => self.set_entry(other, b"", File { start: 0, size: 0 }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Moves the directory to a place twice as big and returns the first new entry.
+    fn grow_directory(&mut self) -> Result<usize, Error> {
+        let old = self.directory;
+        let new = self.find_space(old.size * 2)?;
+        for i in 0..new.end() - new.start {
+            if old.start + i < old.end() {
+                self.load(old.start + i)?;
+            } else {
+                self.disk.buffer().fill(0);
+            }
+            self.store(new.start + i)?;
+        }
+        self.load(0)?;
+        // SAFETY: as in mount.
+        unsafe { *self.disk.buffer().as_mut_ptr().add(MAGIC.len()).cast() = new };
+        self.store(0)?;
+        self.directory = new;
+        Ok(old.size / size_of::<Entry>())
+    }
+
+    /// Finds the first free place for this many bytes.
+    // shortcut: reads the whole directory at least twice; keep a list of free places when there are many files
+    fn find_space(&mut self, size: usize) -> Result<File, Error> {
+        let mut new = File { start: 1, size };
+        // Counts the files in a row that are not in the way.
+        let mut clear = 0;
+        let mut id = 0;
+        while clear <= self.entries() {
+            // The directory takes a turn as if it were the last file.
+            let other = if id == self.entries() { self.directory } else { self.entry(id)?.file };
+            clear += 1;
+            if other.size > 0 && new.start < other.end() && other.start < new.end() {
+                new.start = other.end();
+                clear = 0;
+            }
+            id = if id == self.entries() { 0 } else { id + 1 };
+        }
+        if size.div_ceil(BLOCK_SIZE) > self.disk.size().saturating_sub(new.start) {
+            return Err(Error::Full);
+        }
+        Ok(new)
+    }
+
+    fn entries(&self) -> usize {
+        self.directory.size / size_of::<Entry>()
+    }
+
+    fn find(&mut self, name: &[u8]) -> Result<usize, Error> {
+        if name.is_empty() {
             return Err(Error::NotFound);
         }
-        self.find_entry(file)?.ok_or(Error::NotFound)
+        self.find_entry(name)?.ok_or(Error::NotFound)
     }
 
     /// Finds the entry with this name; the empty name finds a free one.
-    fn find_entry(&mut self, file: &[u8]) -> Result<Option<usize>, Error> {
-        for id in 0..MAX_FILES {
-            if name(self.entry(id)?) == file {
+    fn find_entry(&mut self, wanted: &[u8]) -> Result<Option<usize>, Error> {
+        for id in 0..self.entries() {
+            if name(self.entry(id)?) == wanted {
                 return Ok(Some(id));
             }
         }
         Ok(None)
     }
 
-    /// Loads the entry's sector and returns the entry inside it.
+    /// Loads the entry's block and returns the entry inside it.
     fn entry(&mut self, id: usize) -> Result<&mut Entry, Error> {
-        self.disk.read(1 + id / ENTRIES_PER_SECTOR).ok_or(Error::Disk)?;
-        Ok(&mut self.disk.buffer().as_chunks_mut().0[id % ENTRIES_PER_SECTOR])
+        self.load(self.directory.start + id / ENTRIES_PER_BLOCK)?;
+        // SAFETY: the buffer is aligned and holds this many entries; every bit pattern is valid.
+        Ok(unsafe { &mut *self.disk.buffer().as_mut_ptr().cast::<Entry>().add(id % ENTRIES_PER_BLOCK) })
     }
 
-    fn set_entry(&mut self, id: usize, file: &[u8], size: usize) -> Result<(), Error> {
+    fn set_entry(&mut self, id: usize, name: &[u8], file: File) -> Result<(), Error> {
         let entry = self.entry(id)?;
-        entry.fill(0);
-        entry[..file.len()].copy_from_slice(file);
-        entry[NAME_SIZE..][..4].copy_from_slice(&(size as u32).to_le_bytes());
-        self.disk.write(1 + id / ENTRIES_PER_SECTOR).ok_or(Error::Disk)
+        entry.name.fill(0);
+        entry.name[..name.len()].copy_from_slice(name);
+        entry.file = file;
+        self.store(self.directory.start + id / ENTRIES_PER_BLOCK)
     }
-}
 
-fn first_sector(id: usize) -> usize {
-    FILES_START + id * FILE_SECTORS
+    fn load(&mut self, block: usize) -> Result<(), Error> {
+        if block == 0 || block != self.loaded {
+            self.loaded = 0;
+            self.disk.read(block).ok_or(Error::Disk)?;
+            self.loaded = block;
+        }
+        Ok(())
+    }
+
+    fn store(&mut self, block: usize) -> Result<(), Error> {
+        self.loaded = 0;
+        self.disk.write(block).ok_or(Error::Disk)?;
+        self.loaded = block;
+        Ok(())
+    }
 }
 
 fn name(entry: &Entry) -> &[u8] {
-    entry[..NAME_SIZE].split(|&byte| byte == 0).next().unwrap_or(b"")
+    entry.name.split(|&byte| byte == 0).next().unwrap_or(b"")
 }
 
-fn size(entry: &Entry) -> usize {
-    let size = [entry[NAME_SIZE], entry[NAME_SIZE + 1], entry[NAME_SIZE + 2], entry[NAME_SIZE + 3]];
-    u32::from_le_bytes(size) as usize
+fn check(name: &[u8]) -> Result<(), Error> {
+    if name.is_empty() || name.len() > NAME_SIZE || name.iter().any(|&byte| byte <= b' ' || byte == 0x7f) {
+        return Err(Error::BadName);
+    }
+    Ok(())
 }

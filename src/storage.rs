@@ -1,14 +1,9 @@
 //! The mounted disk, shared by the shell and the system calls.
 
-use crate::fs::{Error, Fs, MAX_SIZE};
 use crate::disk::Disk;
+use crate::fs::{Error, Fs};
 
 static mut FS: Option<Fs<Disk>> = None;
-/// Holds one whole file; too big for a stack. Aligned, so the ELF loader can read headers in place.
-#[repr(align(8))]
-struct File([u8; MAX_SIZE]);
-
-static mut FILE: File = File([0; MAX_SIZE]);
 
 /// Returns whether a usable disk was found.
 pub fn init() -> bool {
@@ -19,9 +14,9 @@ pub fn init() -> bool {
     found
 }
 
-/// Runs `f` with the file system and a buffer for one file. Calls must not be nested.
+/// Runs `f` with the file system. Calls must not be nested.
 // shortcut: everything else waits during disk access; needs a sleeping lock on slow disks
-pub fn with<R>(f: impl FnOnce(&mut Fs<Disk>, &mut [u8; MAX_SIZE]) -> Result<R, Error>) -> Result<R, Error> {
+pub fn with<R>(f: impl FnOnce(&mut Fs<Disk>) -> Result<R, Error>) -> Result<R, Error> {
     // SAFETY: kernel code holds the lock in trap.rs.
-    unsafe { f((*&raw mut FS).as_mut().ok_or(Error::NoDisk)?, &mut (*&raw mut FILE).0) }
+    unsafe { f((*&raw mut FS).as_mut().ok_or(Error::NoDisk)?) }
 }

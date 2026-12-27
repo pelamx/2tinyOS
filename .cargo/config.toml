@@ -19,4 +19,6 @@ rustflags = [
     "-Cllvm-args=-bonus-inst-threshold=2",
     "-Cllvm-args=-inline-call-penalty=5",
     "-Cllvm-args=-disable-preheader-prot",
+    "-Cllvm-args=-enable-load-pre=false",
+    "-Cllvm-args=-join-splitedges",
 ]

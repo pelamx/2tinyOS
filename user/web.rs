@@ -24,8 +24,10 @@ const RST: u8 = 4;
 const PSH: u8 = 8;
 const ACK: u8 = 16;
 
-/// The card has four receive buffers; this leaves one for other traffic.
-const WINDOW: u16 = 3 * 1460;
+/// The kernel keeps the last 64 frames, for all programs together.
+const WINDOW: u16 = 16 * 1460;
+/// The request must fit in one packet.
+const MAX_REQUEST: usize = 1460;
 
 fn main(args: &str) {
     if let Err(error) = fetch(args) {
@@ -60,7 +62,7 @@ fn fetch(url: &str) -> Result<()> {
         Ok(ip) => ip.to_bits(),
         Err(_) => net.look_up(name)?,
     };
-    let mut request = Buffer { bytes: [0; 512], len: 0 };
+    let mut request = Buffer { bytes: [0; MAX_REQUEST], len: 0 };
     for part in ["GET /", path, " HTTP/1.0\r\nHost: ", host, "\r\n\r\n"] {
         request.push(part.as_bytes())?;
     }
@@ -68,7 +70,7 @@ fn fetch(url: &str) -> Result<()> {
 }
 
 struct Buffer {
-    bytes: [u8; 512],
+    bytes: [u8; MAX_REQUEST],
     len: usize,
 }
 
@@ -307,7 +309,7 @@ impl Net {
     fn look_up(&mut self, name: &str) -> Result<u32> {
         let id = random();
         let port = 49152 | (id >> 16) as u16;
-        let mut query = Buffer { bytes: [0; 512], len: 0 };
+        let mut query = Buffer { bytes: [0; MAX_REQUEST], len: 0 };
         query.push(&(id as u16).to_be_bytes())?;
         query.push(&[1, 0, 0, 1, 0, 0, 0, 0, 0, 0])?;
         for label in name.trim_end_matches('.').split('.') {

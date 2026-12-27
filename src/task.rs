@@ -8,13 +8,14 @@ use crate::mem::{self, AddressSpace};
 use crate::trap::{self, Frame};
 use crate::{print, sbi};
 
-/// Never reached: a program takes at least 40 KB, so memory runs out first.
-const MAX_TASKS: usize = 512;
-
 /// Lives in a page of its own.
 #[repr(C)] // frame first, because sscratch points to it
 struct Task {
     frame: Frame,
+    /// The shell is 0. Numbers are not used again.
+    id: usize,
+    /// All tasks form a circle.
+    next: *mut Task,
     /// Zero-padded.
     name: [u8; NAME_SIZE],
     /// Only user programs have one.
@@ -23,9 +24,11 @@ struct Task {
     cpu_time: u64,
     /// When it was last switched in.
     started: u64,
+    /// The number of the next network frame to read.
+    next_frame: u16,
     /// A core is running it, so its memory must stay.
     running: bool,
-    /// The scheduler frees it once it is not running.
+    /// The core that runs it must free it.
     ended: bool,
 }
 
@@ -48,16 +51,47 @@ impl Task {
 }
 
 struct Table {
-    /// Null marks a free slot.
-    tasks: [*mut Task; MAX_TASKS],
+    shell: *mut Task,
     /// The program that was switched in last.
-    turn: usize,
+    turn: *mut Task,
     /// The program that receives the keyboard.
     foreground: *mut Task,
+    last_id: usize,
 }
 
 static mut TABLE: Table =
-    Table { tasks: [ptr::null_mut(); MAX_TASKS], turn: 0, foreground: ptr::null_mut() };
+    Table { shell: ptr::null_mut(), turn: ptr::null_mut(), foreground: ptr::null_mut(), last_id: 0 };
+
+impl Table {
+    /// Goes once around the circle from the task after `start` and returns the first that fits.
+    fn find(&self, start: *mut Task, mut fits: impl FnMut(&mut Task) -> bool) -> Option<&'static mut Task> {
+        let mut task = start;
+        loop {
+            // SAFETY: tasks in the circle exist, and only the core with the lock changes them.
+            unsafe {
+                task = (*task).next;
+                if fits(&mut *task) {
+                    return Some(&mut *task);
+                }
+            }
+            if task == start {
+                return None;
+            }
+        }
+    }
+
+    /// Takes a task that is not running out of the circle and frees it.
+    fn remove(&mut self, task: &'static mut Task) {
+        let this = ptr::from_mut(task);
+        if let Some(before) = self.find(this, |other| other.next == this) {
+            before.next = task.next;
+            if self.turn == this {
+                self.turn = before;
+            }
+        }
+        task.free();
+    }
+}
 
 /// Calls must not be nested.
 fn with_table<R>(f: impl FnOnce(&mut Table) -> R) -> R {
@@ -83,35 +117,43 @@ pub fn init() -> *mut Frame {
     let shell = Task::new().unwrap();
     shell.name[..5].copy_from_slice(b"kabuk");
     shell.running = true;
-    with_table(|table| table.tasks[0] = shell);
+    shell.next = shell;
+    with_table(|table| {
+        table.shell = shell;
+        table.turn = shell;
+    });
     &raw mut shell.frame
 }
 
 /// Starts a loaded user program; returns None when memory is full.
 pub fn spawn_user(name: &[u8], space: AddressSpace, entry: usize, args_len: usize) -> Option<usize> {
-    let args = mem::USER_STACK_TOP - args_len;
+    let args = mem::USER_END - args_len;
     let frame = Frame::user(entry, args & !15, args, args_len); // stacks must be 16-byte aligned
     with_table(|table| {
-        let id = table.tasks.iter().position(|task| task.is_null())?;
         let task = Task::new()?;
+        table.last_id += 1;
+        task.id = table.last_id;
         task.frame = frame;
         task.name[..name.len()].copy_from_slice(name);
         task.space = Some(space);
-        table.tasks[id] = task;
-        Some(id)
+        task.next = table.shell;
+        let shell = table.shell;
+        table.find(shell, |other| other.next == shell)?.next = task;
+        Some(table.last_id)
     })
 }
 
 /// Stops any task except the shell; returns whether there was one. Its memory is free again once
 /// is_alive says no, because another core may be running it.
 pub fn kill(id: usize) -> bool {
-    with_table(|table| match table.tasks.get(id) {
-        Some(&task) if id != 0 && !task.is_null() => {
-            // SAFETY: tasks in the table exist.
-            unsafe { (*task).ended = true };
-            true
+    with_table(|table| {
+        let task = table.find(table.shell, |task| task.id == id && id != 0);
+        match task {
+            Some(task) if task.running => task.ended = true,
+            Some(task) => table.remove(task),
+            None => return false,
         }
-        _ => false,
+        true
     })
 }
 
@@ -122,11 +164,12 @@ pub fn exit_current() {
 }
 
 pub fn is_alive(id: usize) -> bool {
-    with_table(|table| !table.tasks[id].is_null())
+    with_table(|table| table.find(table.shell, |task| task.id == id).is_some())
 }
 
-pub fn set_foreground(id: Option<usize>) {
-    with_table(|table| table.foreground = id.map_or(ptr::null_mut(), |id| table.tasks[id]));
+/// Gives the keyboard to a program; 0 gives it back to the shell.
+pub fn set_foreground(id: usize) {
+    with_table(|table| table.foreground = table.find(table.shell, |task| task.id == id).map_or(ptr::null_mut(), ptr::from_mut));
 }
 
 pub fn is_foreground() -> bool {
@@ -135,7 +178,7 @@ pub fn is_foreground() -> bool {
 
 /// Copies from the current program's memory; None if it may not read some of it.
 pub fn copy_from_user(start: usize, data: &mut [u8]) -> Option<()> {
-    let space = current_space().as_ref()?;
+    let space = current_space().as_mut()?;
     for (i, byte) in data.iter_mut().enumerate() {
         *byte = space.read_byte(start.checked_add(i)?)?;
     }
@@ -147,6 +190,17 @@ pub fn copy_to_user(start: usize, data: &[u8]) -> Option<()> {
     current_space().as_mut()?.write(start, data)
 }
 
+/// Gives the current program memory at this address; returns whether that was possible.
+pub fn add_memory(addr: usize) -> bool {
+    addr >= mem::MEMORY_START && current_space().as_mut().is_some_and(|space| space.find(addr, mem::W).is_some())
+}
+
+/// The number of the next network frame the current program reads.
+pub fn next_frame() -> &'static mut u16 {
+    // SAFETY: as in current_space.
+    unsafe { &mut (*current()).next_frame }
+}
+
 /// Prints the current task's name on a new line.
 pub fn show_current() {
     print!("\n");
@@ -156,7 +210,7 @@ pub fn show_current() {
 
 /// Prints bytes from the current program's memory; None if it may not read some of them.
 pub fn print_user(start: usize, len: usize) -> Option<()> {
-    let space = current_space().as_ref()?;
+    let space = current_space().as_mut()?;
     for addr in start..start.checked_add(len)? {
         sbi::put_byte(space.read_byte(addr)?);
     }
@@ -175,42 +229,36 @@ pub fn sleep_ms(ms: u64) {
 }
 
 /// Picks the next task for this core; called only on its trap stack, with the lock held.
+// shortcut: looks at every sleeping task in turn; keep them apart when there are many thousands
 pub fn schedule() -> *mut Frame {
     // SAFETY: a task stays in memory while it is marked as running.
-    if let Some(task) = unsafe { current().as_mut() } {
-        task.cpu_time += trap::now() - task.started;
-        task.running = false;
-    }
+    let mut previous = unsafe { current().as_mut() };
     loop {
-        // Ended tasks are freed below, so this core must not use their page tables.
+        // Another core may free the previous task from now on, so stop using its page tables.
         mem::activate(None);
-        let next = with_table(|table| {
-            let now = trap::now();
-            let turn = table.turn;
-            let mut next = None;
-            // The shell goes first, so it stays quick however many programs run. It mostly sleeps.
-            for step in 0..=MAX_TASKS {
-                let id = if step == 0 { 0 } else { (turn + step) % MAX_TASKS };
-                // SAFETY: tasks in the table exist, and no other core uses one that is not running.
-                let Some(task) = (unsafe { table.tasks[id].as_mut() }) else { continue };
-                if task.running {
-                    continue;
-                }
-                if task.ended {
-                    table.tasks[id] = ptr::null_mut();
-                    task.free();
-                } else if next.is_none() && task.wake_at <= now {
-                    if step > 0 {
-                        table.turn = id;
-                    }
-                    task.running = true;
-                    task.started = now;
-                    next = Some(task);
-                }
+        let now = trap::now();
+        if let Some(task) = previous.take() {
+            task.cpu_time += now - task.started;
+            task.running = false;
+            if task.ended {
+                with_table(|table| table.remove(task));
             }
-            next
+        }
+        let next = with_table(|table| {
+            let ready = |task: &mut Task| !task.running && task.wake_at <= now;
+            // SAFETY: the shell always exists.
+            let shell = unsafe { &mut *table.shell };
+            // The shell goes first, so it stays quick however many programs run. It mostly sleeps.
+            if ready(shell) {
+                return Some(shell);
+            }
+            let next = table.find(table.turn, ready)?;
+            table.turn = next;
+            Some(next)
         });
         if let Some(task) = next {
+            task.running = true;
+            task.started = now;
             mem::activate(task.space.as_mut());
             return &raw mut task.frame;
         }
@@ -225,13 +273,13 @@ pub fn schedule() -> *mut Frame {
 
 pub fn list() {
     with_table(|table| {
-        for (id, &task) in table.tasks.iter().enumerate() {
-            // SAFETY: tasks in the table exist. Another core only changes registers in the frame.
-            if let Some(task) = unsafe { task.as_ref() } {
-                print!(id, " ");
-                task.show_name();
-                print!("\t", (task.cpu_time / trap::TICKS_PER_MS) as usize, " ms işlemci\n");
-            }
-        }
+        // Start after the last task, which is before the shell.
+        let last = table.find(table.shell, |task| task.next == table.shell).unwrap();
+        table.find(last, |task| {
+            print!(task.id, " ");
+            task.show_name();
+            print!("\t", (task.cpu_time / trap::TICKS_PER_MS) as usize, " ms işlemci\n");
+            false
+        });
     });
 }

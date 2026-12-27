@@ -4,56 +4,62 @@ use core::arch::asm;
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering::Relaxed};
 
-
 pub const PAGE_SIZE: usize = 4096;
-// shortcut: matches -m 8M in qemu.sh; read it from the device tree when the size can vary
-const RAM_END: usize = 0x8080_0000;
+/// The size of a big page, which is one entry in a middle table.
+const BIG_PAGE_SIZE: usize = 512 * PAGE_SIZE;
 
-// QEMU virt's eight virtio devices, one page each. They are mapped above RAM,
-// because their real addresses fall into the part that belongs to user programs.
+// Programs own the upper half of the 256 GiB that the page tables can address below the gap.
+const USER_START: usize = 1 << 37;
+/// From here up, memory appears when a program first touches it. The stack grows down from the end.
+pub const MEMORY_START: usize = USER_START + USER_START / 2;
+pub const USER_END: usize = 2 * USER_START;
+const USER_ENTRIES: core::ops::Range<usize> = 128..256;
+
+// QEMU virt's eight virtio devices, one page each. They are mapped just below the programs, out of
+// the way of any amount of RAM.
 const DEVICES_PHYS: usize = 0x1000_1000;
-const DEVICES_START: usize = 0x1_4000_0000;
+const DEVICES_START: usize = USER_START - BIG_PAGE_SIZE;
 
 /// Where the virtio devices' registers are mapped.
 pub fn device_pages() -> impl Iterator<Item = usize> {
     (0..8).map(|i| DEVICES_START + i * PAGE_SIZE)
 }
 
-// User programs own the first GiB of addresses, which is one entry of the root table.
-const USER_END: usize = 1 << 30;
-pub const USER_STACK_TOP: usize = USER_END;
-pub const USER_STACK_BOTTOM: usize = USER_STACK_TOP - 16 * 1024;
-
 #[repr(C, align(4096))]
 pub struct Page([u64; 512]);
 
-/// Free pages form a linked list: each one's first word points to the next.
+/// Pages that were used and freed form a linked list: each one's first word points to the next.
 // shortcut: no lock, because kernel code holds the one in trap.rs
 static FREE: AtomicPtr<Page> = AtomicPtr::new(ptr::null_mut());
+/// Everything from here to the end of RAM has never been used.
+static UNUSED: AtomicUsize = AtomicUsize::new(0);
+static FREE_PAGES: AtomicUsize = AtomicUsize::new(0);
 
 /// Returns a zeroed page, or None when memory is full.
 pub fn alloc() -> Option<&'static mut Page> {
-    // SAFETY: pages on the free list are valid RAM that nobody else references.
-    let page = unsafe { FREE.load(Relaxed).as_mut()? };
-    FREE.store(page.0[0] as *mut Page, Relaxed);
-    page.0.fill(0);
-    Some(page)
+    let count = FREE_PAGES.load(Relaxed).checked_sub(1)?;
+    FREE_PAGES.store(count, Relaxed);
+    let mut page = FREE.load(Relaxed);
+    // SAFETY: free pages are valid RAM that nobody else references.
+    unsafe {
+        if page.is_null() {
+            page = UNUSED.fetch_add(PAGE_SIZE, Relaxed) as *mut Page;
+        } else {
+            FREE.store((*page).0[0] as *mut Page, Relaxed);
+        }
+        (*page).0.fill(0);
+        Some(&mut *page)
+    }
 }
 
 pub fn free(page: &'static mut Page) {
     page.0[0] = FREE.load(Relaxed) as u64;
     FREE.store(page, Relaxed);
+    FREE_PAGES.fetch_add(1, Relaxed);
 }
 
 pub fn free_kb() -> usize {
-    let mut page: *const Page = FREE.load(Relaxed);
-    let mut kb = 0;
-    while !page.is_null() {
-        kb += PAGE_SIZE / 1024;
-        // SAFETY: free pages are valid RAM, and their first word is the next one's address.
-        page = unsafe { (*page).0[0] as *const Page };
-    }
-    kb
+    FREE_PAGES.load(Relaxed) * (PAGE_SIZE / 1024)
 }
 
 // Page table entry flags. A and D are preset because some CPUs fault instead of setting them.
@@ -77,10 +83,11 @@ fn target(entry: u64) -> *mut Page {
     (entry >> 10 << 12) as *mut Page
 }
 
-/// Maps one page in a three-level Sv39 table. None means full memory or an address already in use.
-fn map(root: &mut Page, virt: usize, phys: usize, flags: u64) -> Option<()> {
+/// Maps a page (level 0) or a big page (level 1) in a three-level Sv39 table. None means full memory
+/// or an address already in use.
+fn map(root: &mut Page, virt: usize, phys: usize, flags: u64, level: usize) -> Option<()> {
     let mut table = root;
-    for level in [2, 1] {
+    for level in (level + 1..3).rev() {
         let entry = &mut table.0[virt >> (12 + 9 * level) & 511];
         if *entry == 0 {
             let next = alloc()?;
@@ -89,7 +96,7 @@ fn map(root: &mut Page, virt: usize, phys: usize, flags: u64) -> Option<()> {
         // SAFETY: entries at these levels only ever point to tables allocated above.
         table = unsafe { &mut *target(*entry) };
     }
-    let entry = &mut table.0[virt >> 12 & 511];
+    let entry = &mut table.0[virt >> (12 + 9 * level) & 511];
     if *entry != 0 {
         return None;
     }
@@ -103,24 +110,25 @@ pub struct AddressSpace {
 }
 
 impl AddressSpace {
-    /// Starts with only a stack, which has the program's arguments at its very top.
+    /// Starts with only the program's arguments, at the very end.
     pub fn new(args: &[u8]) -> Option<AddressSpace> {
         let root = alloc()?;
         let kernel_root = (KERNEL_SATP.load(Relaxed) << 12) as *const Page;
         // SAFETY: init built this table and nothing changes it afterwards. The shift drops the mode bits.
         root.0 = unsafe { (*kernel_root).0 };
         let mut space = AddressSpace { root };
-        for addr in (USER_STACK_BOTTOM..USER_STACK_TOP).step_by(PAGE_SIZE) {
-            space.add_page(addr, W)?;
-        }
-        space.write(USER_STACK_TOP.checked_sub(args.len())?, args)?;
+        space.write(USER_END - args.len(), args)?;
         Some(space)
     }
 
-    /// Adds a readable, zeroed page and returns its bytes. `virt` must be below USER_END.
+    /// Adds a readable, zeroed page and returns its bytes. None means full
+    /// memory, or an address in use or outside the program's part.
     pub fn add_page(&mut self, virt: usize, flags: u64) -> Option<&mut [u8; PAGE_SIZE]> {
+        if !(USER_START..USER_END).contains(&virt) {
+            return None;
+        }
         let page = ptr::from_mut(alloc()?);
-        let mapped = map(self.root, virt, page.addr(), U | R | flags);
+        let mapped = map(self.root, virt, page.addr(), U | R | flags, 0);
         // SAFETY: the page was just allocated, and only this address space refers to it.
         unsafe {
             if mapped.is_none() {
@@ -132,7 +140,7 @@ impl AddressSpace {
     }
 
     /// Reads a byte the program itself could read; None if it could not.
-    pub fn read_byte(&self, virt: usize) -> Option<u8> {
+    pub fn read_byte(&mut self, virt: usize) -> Option<u8> {
         // SAFETY: find only returns bytes of pages this address space owns.
         Some(unsafe { self.find(virt, R)?.read() })
     }
@@ -147,14 +155,19 @@ impl AddressSpace {
     }
 
     /// Finds the physical byte behind a user address, if the program has this permission for it.
-    fn find(&self, virt: usize, permission: u64) -> Option<*mut u8> {
-        if virt >= USER_END {
+    /// Adds a page if the address is in the part where memory appears by itself.
+    pub fn find(&mut self, virt: usize, permission: u64) -> Option<*mut u8> {
+        if !(USER_START..USER_END).contains(&virt) {
             return None;
         }
-        let mut table = ptr::from_ref(&*self.root).cast_mut();
+        let mut table = ptr::from_mut(self.root);
         for level in [2, 1, 0] {
             // SAFETY: nonzero entries point to pages this address space owns.
             let entry = unsafe { (*table).0[virt >> (12 + 9 * level) & 511] };
+            if entry == 0 && virt >= MEMORY_START {
+                table = ptr::from_mut(self.add_page(virt & !(PAGE_SIZE - 1), W)?).cast();
+                break;
+            }
             if entry == 0 || level == 0 && entry & permission == 0 {
                 return None;
             }
@@ -180,7 +193,9 @@ impl Drop for AddressSpace {
             }
             free(page);
         }
-        free_tree(self.root.0[0], 2);
+        for &entry in &self.root.0[USER_ENTRIES] {
+            free_tree(entry, 2);
+        }
         // SAFETY: the root goes last and is not used again.
         free(unsafe { &mut *ptr::from_mut(self.root) });
     }
@@ -207,18 +222,49 @@ pub fn is_stack_guard(addr: usize) -> bool {
     ((&raw const __stack_guard).addr()..(&raw const __stack_bottom).addr()).contains(&addr)
 }
 
+/// Finds the end of RAM by writing to the end of one big page after another, until the CPU objects or
+/// the value does not stay.
+// shortcut: works on QEMU; read the device tree on boards where other things follow the RAM
+fn ram_end() -> usize {
+    let end: usize;
+    // SAFETY: only changes memory that nothing uses yet. init sets the final trap handler later.
+    unsafe {
+        asm!(
+            "la {tmp}, 2f",
+            "csrw stvec, {tmp}",
+            "1: add {end}, {end}, {step}",
+            "sd {end}, -8({end})",
+            "ld {tmp}, -8({end})",
+            "beq {tmp}, {end}, 1b",
+            ".balign 4",
+            "2:",
+            tmp = out(reg) _,
+            end = inout(reg) (&raw const __text_start).addr() / BIG_PAGE_SIZE * BIG_PAGE_SIZE => end,
+            step = in(reg) BIG_PAGE_SIZE,
+        );
+    }
+    end - BIG_PAGE_SIZE
+}
+
 pub fn init() {
     let kernel_end = (&raw const __kernel_end).addr();
-    for addr in (kernel_end..RAM_END).step_by(PAGE_SIZE) {
-        // SAFETY: RAM past the kernel image is unused.
-        free(unsafe { &mut *(addr as *mut Page) });
-    }
+    // The device pages and the programs need the addresses above.
+    let ram_end = ram_end().min(DEVICES_START);
+    UNUSED.store(kernel_end, Relaxed);
+    FREE_PAGES.store((ram_end - kernel_end) / PAGE_SIZE, Relaxed);
 
     let root = alloc().unwrap();
     // Virtual addresses equal physical ones. The stack guard page and everything else stay unmapped.
     let rodata = (&raw const __rodata_start).addr();
     let data = (&raw const __data_start).addr();
-    for addr in ((&raw const __text_start).addr()..RAM_END).step_by(PAGE_SIZE) {
+    let mut addr = (&raw const __text_start).addr();
+    while addr < ram_end {
+        // The kernel itself needs small pages, which differ in what is allowed.
+        if addr % BIG_PAGE_SIZE == 0 {
+            map(root, addr, addr, R | W, 1).unwrap();
+            addr += BIG_PAGE_SIZE;
+            continue;
+        }
         let flags = if addr < rodata {
             R | X
         } else if addr < data {
@@ -227,12 +273,13 @@ pub fn init() {
             R | W
         };
         if !is_stack_guard(addr) {
-            map(root, addr, addr, flags).unwrap();
+            map(root, addr, addr, flags, 0).unwrap();
         }
+        addr += PAGE_SIZE;
     }
 
     for (i, virt) in device_pages().enumerate() {
-        map(root, virt, DEVICES_PHYS + i * PAGE_SIZE, R | W).unwrap();
+        map(root, virt, DEVICES_PHYS + i * PAGE_SIZE, R | W, 0).unwrap();
     }
 
     KERNEL_SATP.store(satp(root), Relaxed);

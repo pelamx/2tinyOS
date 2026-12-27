@@ -1,6 +1,8 @@
 //! Driver for the virtual network card. It only moves raw Ethernet frames; everything above that,
 //! from IP to encryption, belongs in user programs.
-// shortcut: programs share one queue of received frames; give each its own when two need the network
+//!
+//! Every program sees all received frames, as if each had its own card on the same cable. So any
+//! number of them can use the network at the same time.
 
 use core::{ptr, slice};
 
@@ -18,21 +20,23 @@ const SEND: u32 = 1;
 const HEADER_SIZE: usize = 12;
 const MAX_FRAME: usize = 1514;
 
-/// The send queue and its only buffer, in one page.
+/// How many received frames stay readable. The other buffers wait for new frames.
+const KEPT: u16 = QUEUE_LEN as u16 / 2;
+
+/// The only buffer for sending, in a page of its own.
 #[repr(C)]
-struct Sender {
-    queue: Queue,
+struct Outgoing {
     header: [u8; HEADER_SIZE],
     frame: [u8; MAX_FRAME],
 }
 
-const _: () = assert!(size_of::<Sender>() <= PAGE_SIZE);
-
 pub struct Net {
     device: Device,
     receiver: *mut Queue,
-    received: u16,
-    sender: *mut Sender,
+    /// The number of the oldest frame that is still readable.
+    oldest: u16,
+    sender: *mut Queue,
+    outgoing: *mut Outgoing,
     sent: u16,
 }
 
@@ -52,23 +56,24 @@ impl Net {
     fn find() -> Option<Net> {
         let device = Device::find(KIND, HAS_ADDRESS)?;
         let receiver: *mut Queue = ptr::from_mut(mem::alloc()?).cast();
-        let sender: *mut Sender = ptr::from_mut(mem::alloc()?).cast();
+        let sender: *mut Queue = ptr::from_mut(mem::alloc()?).cast();
+        let outgoing: *mut Outgoing = ptr::from_mut(mem::alloc()?).cast();
         // SAFETY: the pages are zeroed and never freed, and the device is not running yet.
         unsafe {
             for descriptor in &mut (*receiver).descriptors {
                 let addr = ptr::from_mut(mem::alloc()?).addr();
                 *descriptor = Descriptor { addr, len: PAGE_SIZE as u32, flags: DEVICE_WRITES, next: 0 };
             }
-            (*sender).queue.descriptors[0].addr = (&raw mut (*sender).header).addr();
+            (*sender).descriptors[0].addr = outgoing.addr();
             device.add_queue(RECEIVE, receiver)?;
-            device.add_queue(SEND, sender.cast())?;
+            device.add_queue(SEND, sender)?;
         }
         device.start();
         for i in 0..QUEUE_LEN {
             // SAFETY: every descriptor has its own page.
             unsafe { device.submit(RECEIVE, receiver, i, i as u16) };
         }
-        Some(Net { device, receiver, received: 0, sender, sent: 0 })
+        Some(Net { device, receiver, oldest: 0, sender, outgoing, sent: 0 })
     }
 
     /// The card's hardware address.
@@ -81,31 +86,38 @@ impl Net {
         let sender = self.sender;
         // SAFETY: the page belongs to this driver, and the device is idle outside this function.
         unsafe {
-            fill((&mut (*sender).frame).get_mut(..len)?)?;
-            (*sender).queue.descriptors[0].len = (HEADER_SIZE + len) as u32;
-            self.device.submit(SEND, sender.cast(), 0, self.sent);
+            fill((&mut (*self.outgoing).frame).get_mut(..len)?)?;
+            (*sender).descriptors[0].len = (HEADER_SIZE + len) as u32;
+            self.device.submit(SEND, sender, 0, self.sent);
             self.sent = self.sent.wrapping_add(1);
-            while virtio::finished(sender.cast()) != self.sent {}
+            while virtio::finished(sender) != self.sent {}
         }
         Some(())
     }
 
-    /// Passes the oldest received frame to `take`; None if there is none.
-    pub fn receive<R>(&mut self, take: impl FnOnce(&[u8]) -> R) -> Option<R> {
+    /// Passes the first readable frame from number `next` on to `take`, and moves `next` past it.
+    /// None if there is none. A program that falls far behind misses frames.
+    pub fn receive<R>(&mut self, next: &mut u16, take: impl FnOnce(&[u8]) -> R) -> Option<R> {
         let receiver = self.receiver;
         // SAFETY: the device leaves a finished buffer alone until submit hands it back.
         unsafe {
-            if virtio::finished(receiver) == self.received {
+            let finished = virtio::finished(receiver);
+            while finished.wrapping_sub(self.oldest) > KEPT {
+                let (descriptor, _) = virtio::result(receiver, self.oldest);
+                // All buffers were submitted once at the start, so the count is that much ahead.
+                self.device.submit(RECEIVE, receiver, descriptor, self.oldest.wrapping_add(QUEUE_LEN as u16));
+                self.oldest = self.oldest.wrapping_add(1);
+            }
+            if finished.wrapping_sub(*next) > KEPT {
+                *next = self.oldest;
+            }
+            if finished == *next {
                 return None;
             }
-            let (descriptor, len) = virtio::result(receiver, self.received);
-            let page = (*receiver).descriptors[descriptor].addr as *const u8;
-            let page = slice::from_raw_parts(page, PAGE_SIZE);
-            let result = take(page.get(HEADER_SIZE..len).unwrap_or(&[]));
-            // All buffers were submitted once at the start, so the count is that much ahead.
-            self.device.submit(RECEIVE, receiver, descriptor, self.received.wrapping_add(QUEUE_LEN as u16));
-            self.received = self.received.wrapping_add(1);
-            Some(result)
+            let (descriptor, len) = virtio::result(receiver, *next);
+            *next = next.wrapping_add(1);
+            let page = slice::from_raw_parts((*receiver).descriptors[descriptor].addr as *const u8, PAGE_SIZE);
+            Some(take(page.get(HEADER_SIZE..len).unwrap_or(&[])))
         }
     }
 }

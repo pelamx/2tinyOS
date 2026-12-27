@@ -7,13 +7,14 @@ const CTRL_C: u8 = 3;
 const LOAD_FAILED: &str = "yüklenemedi: dosya bozuk ya da bellek dolu\n";
 
 const HELP: &str = "\
-ls, cat <ad>, write <ad> <yazı>, rm <ad>
+ls, cat <ad>, write <ad> <yazı>, rm <ad>, mv <ad> <yeni ad>
 <program> [&], ps, kill <no>, Ctrl-C
 echo <yazı>, mem, uptime, shutdown
+diskte: cp head grep wc hex sleep clear edit web
 ";
 
 pub fn run() -> ! {
-    let mut buf = [0; 128];
+    let mut buf = [0; mem::PAGE_SIZE];
     loop {
         print!("> ");
         execute(read_line(&mut buf).trim_ascii());
@@ -22,7 +23,7 @@ pub fn run() -> ! {
 
 // One list to search is much smaller than comparing with each name in code.
 // execute and file_command use the positions in it.
-const COMMANDS: &[u8] = b"help echo uptime mem ps run kill shutdown ls cat write rm";
+const COMMANDS: &[u8] = b"help echo uptime mem ps run kill shutdown ls cat write rm mv";
 
 fn execute(line: &[u8]) {
     let (command, args) = split(line);
@@ -78,29 +79,42 @@ fn split(line: &[u8]) -> (&[u8], &[u8]) {
 }
 
 fn file_command(command: usize, args: &[u8]) -> Result<(), Error> {
-    storage::with(|fs, file| match command {
+    storage::with(|fs| match command {
         // ls
         8 => fs.list(|name, size| print!(size, "\t", name, "\n")),
         // cat
         9 => {
-            let size = fs.read(args, file)?;
-            let text = &file[..size];
-            if text.iter().any(|&byte| byte == 0) {
-                print!("metin değil\n");
-            } else {
+            let file = fs.open(args)?;
+            let mut done = 0;
+            while done < file.size {
+                let text = fs.data(file, done)?;
+                if text.contains(&0) {
+                    print!("metin değil\n");
+                    break;
+                }
                 print!(text);
+                done += text.len();
             }
             Ok(())
         }
         // write
         10 => {
             let (name, text) = split(args);
-            file[..text.len()].copy_from_slice(text);
-            file[text.len()] = b'\n';
-            fs.write(name, &file[..=text.len()])
+            // The byte after the text becomes the end of the line.
+            fs.write(name, text.len() + 1, |offset, data| {
+                for (i, byte) in data.iter_mut().enumerate() {
+                    *byte = *text.get(offset + i).unwrap_or(&b'\n');
+                }
+                Some(())
+            })
         }
         // rm
-        _ => fs.remove(args),
+        11 => fs.remove(args),
+        // mv
+        _ => {
+            let (old, new) = split(args);
+            fs.rename(old, new)
+        }
     })
 }
 
@@ -110,9 +124,9 @@ fn start_program(line: &[u8]) {
         _ => (line, false),
     };
     let (name, args) = split(line);
-    let loaded = storage::with(|fs, file| {
-        let size = fs.read(name, file)?;
-        Ok(program::load(&file[..size], args))
+    let loaded = storage::with(|fs| {
+        let file = fs.open(name)?;
+        Ok(program::load(fs, file, args))
     });
     let (space, entry) = match loaded {
         Ok(Some(program)) => program,
@@ -123,7 +137,7 @@ fn start_program(line: &[u8]) {
     match task::spawn_user(name, space, entry, args.len()) {
         Some(id) if background => print!("görev ", id, " başladı\n"),
         Some(id) => {
-            task::set_foreground(Some(id));
+            task::set_foreground(id);
             wait(id);
         }
         None => print!(LOAD_FAILED),
@@ -148,7 +162,7 @@ fn wait(id: usize) {
         // Slow down for a busy program, but keep looking for Ctrl-C.
         task::sleep_ms(if keyboard::is_crowded() { 100 } else { 1 });
     }
-    task::set_foreground(None);
+    task::set_foreground(0);
 }
 
 fn get_byte() -> u8 {

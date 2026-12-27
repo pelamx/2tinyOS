@@ -63,7 +63,7 @@ fn net_call(number: usize, buf: usize, len: usize) -> Result<usize, Error> {
     let result = match number {
         SEND_FRAME => net.send(len, |frame| task::copy_from_user(buf, frame)).map(|()| 0),
         RECEIVE_FRAME => net
-            .receive(|frame| {
+            .receive(task::next_frame(), |frame| {
                 let fits = frame.len() <= len;
                 fits.then(|| task::copy_to_user(buf, frame))?.map(|()| frame.len())
             })
@@ -78,18 +78,22 @@ fn file_call(write: bool, name: usize, name_len: usize, buf: usize, len: usize) 
     let mut name_buf = [0; NAME_SIZE];
     let name_buf = name_buf.get_mut(..name_len).ok_or(Error::BadName)?;
     task::copy_from_user(name, name_buf).ok_or(Error::BadAddress)?;
-    storage::with(|fs, file| {
+    storage::with(|fs| {
         if write {
-            let data = file.get_mut(..len).ok_or(Error::TooBig)?;
-            task::copy_from_user(buf, data).ok_or(Error::BadAddress)?;
-            fs.write(name_buf, data)?;
-            return Ok(0);
+            let copy = |offset, data: &mut [u8]| task::copy_from_user(buf.checked_add(offset)?, data);
+            return fs.write(name_buf, len, copy).map(|()| 0);
         }
-        let size = fs.read(name_buf, file)?;
-        if size > len {
+        let file = fs.open(name_buf)?;
+        if file.size > len {
             return Err(Error::TooBig);
         }
-        task::copy_to_user(buf, &file[..size]).ok_or(Error::BadAddress)?;
-        Ok(size)
+        let mut done = 0;
+        while done < file.size {
+            let data = fs.data(file, done)?;
+            let to = buf.checked_add(done).ok_or(Error::BadAddress)?;
+            task::copy_to_user(to, data).ok_or(Error::BadAddress)?;
+            done += data.len();
+        }
+        Ok(file.size)
     })
 }

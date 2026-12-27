@@ -4,7 +4,7 @@
 
 mod sys;
 
-use sys::fs::{Error, MAX_SIZE};
+use sys::fs::Error;
 
 // shortcut: assumes a terminal of at least 80x24; ask the terminal for its size when that hurts
 const ROWS: usize = 23;
@@ -14,10 +14,8 @@ const CTRL_Q: u8 = 17;
 const CTRL_S: u8 = 19;
 const ESCAPE: u8 = 27;
 
-static mut TEXT: [u8; MAX_SIZE] = [0; MAX_SIZE];
-
 struct Editor {
-    text: &'static mut [u8; MAX_SIZE],
+    text: &'static mut [u8],
     len: usize,
     cursor: usize,
     /// First visible row.
@@ -31,8 +29,7 @@ fn main(name: &str) {
         println!("kullanım: edit <dosya>");
         return;
     }
-    // SAFETY: main runs once, and nothing else refers to TEXT.
-    let text = unsafe { &mut *&raw mut TEXT };
+    let text = sys::memory();
     let len = match sys::read_file(name, text) {
         Ok(len) => len,
         Err(Error::NotFound) => 0,
@@ -115,11 +112,6 @@ impl Editor {
     }
 
     fn insert(&mut self, byte: u8) {
-        // Stop 4 bytes early, so a character of several bytes is never cut in half.
-        if self.len + 4 > MAX_SIZE && !is_continuation(byte) {
-            self.message = "dosya doldu (en fazla 64 KB)";
-            return;
-        }
         self.text.copy_within(self.cursor..self.len, self.cursor + 1);
         self.text[self.cursor] = byte;
         self.len += 1;

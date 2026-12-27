@@ -31,7 +31,7 @@ const FEATURES_OK: u32 = 8;
 pub const NEXT: u16 = 1;
 pub const DEVICE_WRITES: u16 = 2;
 
-pub const QUEUE_LEN: usize = 4; // must be a power of two
+pub const QUEUE_LEN: usize = 128; // must be a power of two
 
 #[repr(C)]
 pub struct Descriptor {
@@ -64,6 +64,8 @@ pub struct Queue {
     avail: Avail,
     used: Used,
 }
+
+const _: () = assert!(size_of::<Queue>() <= mem::PAGE_SIZE);
 
 /// How many requests the device has finished, counted from its start.
 ///
@@ -118,7 +120,7 @@ impl Device {
         write(self.registers, QUEUE_SIZE, QUEUE_LEN as u32);
         let set_address = |register, addr: usize| {
             write(self.registers, register, addr as u32);
-            write(self.registers, register + 4, 0); // RAM ends below 4 GiB
+            write(self.registers, register + 4, (addr >> 32) as u32);
         };
         // SAFETY: the caller vouches for the memory, and the device does not use it yet.
         unsafe {

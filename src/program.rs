@@ -1,6 +1,10 @@
 //! The ELF loader for user programs.
 
-use crate::mem::{AddressSpace, PAGE_SIZE, USER_STACK_BOTTOM, W, X};
+use core::{mem, slice};
+
+use crate::disk::Disk;
+use crate::fs::{File, Fs};
+use crate::mem::{AddressSpace, MEMORY_START, PAGE_SIZE, W, X};
 
 #[repr(C)]
 struct Header {
@@ -28,9 +32,9 @@ const LOAD: u32 = 1;
 
 /// Copies a program into a new address space and returns it with the entry address.
 /// None means a malformed file or full memory.
-pub fn load(elf: &[u8], args: &[u8]) -> Option<(AddressSpace, usize)> {
+pub fn load(fs: &mut Fs<Disk>, file: File, args: &[u8]) -> Option<(AddressSpace, usize)> {
     // SAFETY: every bit pattern is a valid Header.
-    let header: Header = unsafe { read(elf, 0)? };
+    let header: Header = unsafe { read(fs, file, 0)? };
     if header.magic != *b"\x7fELF" {
         return None;
     }
@@ -38,36 +42,52 @@ pub fn load(elf: &[u8], args: &[u8]) -> Option<(AddressSpace, usize)> {
     for i in 0..header.segment_count as usize {
         let offset = header.segments.checked_add(i * header.segment_size as usize)?;
         // SAFETY: every bit pattern is a valid Segment.
-        let segment: Segment = unsafe { read(elf, offset)? };
+        let segment: Segment = unsafe { read(fs, file, offset)? };
         if segment.kind != LOAD {
             continue;
         }
-        let data = elf.get(segment.offset..)?.get(..segment.file_size)?;
         let end = segment.start.checked_add(segment.size)?;
-        if segment.start % PAGE_SIZE != 0 || end > USER_STACK_BOTTOM || data.len() > segment.size {
+        if segment.start % PAGE_SIZE != 0 || end > MEMORY_START || segment.file_size > segment.size {
             return None;
         }
         let executable = (segment.flags & 1) as u64 * X;
         let writable = (segment.flags >> 1 & 1) as u64 * W;
-        // Bytes past the file data stay zero, because new pages are zeroed.
-        let mut chunks = data.chunks(PAGE_SIZE);
         for addr in (segment.start..end).step_by(PAGE_SIZE) {
             let page = space.add_page(addr, executable | writable)?;
-            if let Some(chunk) = chunks.next() {
-                page[..chunk.len()].copy_from_slice(chunk);
-            }
+            // Bytes past the file data stay zero, because new pages are zeroed.
+            let done = addr - segment.start;
+            let len = segment.file_size.saturating_sub(done).min(PAGE_SIZE);
+            copy(fs, file, segment.offset.checked_add(done)?, &mut page[..len])?;
         }
     }
     Some((space, header.entry))
 }
 
-/// Reads a structure; None if it does not fit or is not aligned, which real ELF files never do.
-/// Unaligned reads would work too, but take 300 bytes more code.
+/// Reads a structure.
 ///
 /// # Safety
 /// Every bit pattern must be a valid T.
-unsafe fn read<T>(bytes: &[u8], offset: usize) -> Option<T> {
-    let start = bytes.get(offset..)?.get(..size_of::<T>())?.as_ptr().cast::<T>();
-    // SAFETY: the length and alignment are checked, and the caller vouches for the contents.
-    start.is_aligned().then(|| unsafe { start.read() })
+unsafe fn read<T>(fs: &mut Fs<Disk>, file: File, offset: usize) -> Option<T> {
+    // SAFETY: the caller vouches for zeros and for the file's contents.
+    unsafe {
+        let mut value: T = mem::zeroed();
+        copy(fs, file, offset, slice::from_raw_parts_mut((&raw mut value).cast(), size_of::<T>()))?;
+        Some(value)
+    }
+}
+
+/// Fills the buffer from the file; None if the file is too short.
+fn copy(fs: &mut Fs<Disk>, file: File, mut offset: usize, mut buf: &mut [u8]) -> Option<()> {
+    while !buf.is_empty() {
+        let data = fs.data(file, offset).ok()?;
+        let len = data.len().min(buf.len());
+        if len == 0 {
+            return None;
+        }
+        let (start, rest) = buf.split_at_mut(len);
+        start.copy_from_slice(&data[..len]);
+        buf = rest;
+        offset += len;
+    }
+    Some(())
 }

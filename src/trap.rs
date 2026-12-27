@@ -206,6 +206,11 @@ fn handle(frame: *mut Frame, from_user: bool) -> *mut Frame {
     if cause == USER_ECALL {
         return syscall::handle(frame);
     }
+    if from_user && matches!(cause, 13 | 15) && task::add_memory(value) {
+        // SAFETY: only makes the CPU notice the new page.
+        unsafe { asm!("sfence.vma") };
+        return frame;
+    }
     let name = match cause {
         13 | 15 if !from_user && mem::is_stack_guard(value) => "yığın taşması",
         0 | 1 | 12 => "çalıştırma hatası",
