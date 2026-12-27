@@ -53,7 +53,7 @@ boot 'mem\rrun hack &\rrun hello &\rloop &\r' 'echo hala ayakta\rps\rkill 0\redi
     'kill 1\rkill 2\rkill 3\rps\rmem\rshutdown\r'
 expect '(> )?çekirdek, kendi belleğini yazdırmayı reddetti'
 expect '(> )?çekirdek, kendi belleğinin üstüne dosya okumayı reddetti'
-expect 'hack durdu: okuma hatası \(scause=0xd, komut=0x1[0-9a-f]{4}, adres=0x80200000\)'
+expect 'hack durdu: okuma hatası \(scause=0xd, komut=0x1[0-9a-f]{4}, adres=0x80202000\)'
 expect '(> )?merhaba, ben bir kullanıcı programıyım'
 expect 'sayıyorum: 3'
 expect 'hala ayakta'

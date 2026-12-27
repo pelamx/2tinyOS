@@ -1,16 +1,10 @@
 ENTRY(_start)
-SECTIONS {
-  /* Linked and run high, so decompressing to 0x80200000 does not touch this code. */
-  . = 0x80300000;
-  .text : { *(.text.boot) *(.text .text.*) }
-  .rodata : { *(.rodata .rodata.* .srodata .srodata.*) }
-  .data : { *(.data .data.* .sdata .sdata.*) }
-  .bss (NOLOAD) : ALIGN(8) {
-    __bss_start = .;
-    *(.bss .bss.* .sbss .sbss.*)
-    . = ALIGN(8);
-    __bss_end = .;
-    . = ALIGN(16); . += 16K; __stack_top = .;
-  }
-  /DISCARD/ : { *(.eh_frame .eh_frame.* .comment .riscv.attributes) }
+kernel = 0x80202000;
+SECTIONS
+{
+    . = 0x80200000;
+    .text : { KEEP(*(.text.boot)) }
+    /* The stub clears memory from just below BASE (0x80202000). */
+    ASSERT(. <= 0x80201fe0, "boot image too big")
+    /DISCARD/ : { *(.text .text.* .riscv.attributes .eh_frame*) }
 }

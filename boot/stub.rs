@@ -1,122 +1,130 @@
-//! Self-extracting boot stub. OpenSBI loads it at 0x80300000; it decompresses the kernel to
-//! 0x80200000 and jumps there. The model and arithmetic coder match tools/squash.rs exactly.
+//! Boot stub: unpacks the kernel to BASE and jumps to it. tools/squash.rs is the readable version.
+//!
+//! s0 table, s1 code, s2 output, s3 range, s4 input, s5 input end, s6 bits so far, s7 and fa5 1.0,
+//! t0 last bit * 4 (negative while predicting), t1 hash multiplier, fa2 error * learning rate
 #![no_std]
 #![no_main]
+include!("model.rs");
 
-use core::arch::{asm, global_asm};
-
-global_asm!(
+core::arch::global_asm!(
     ".section .text.boot, \"ax\"",
     ".global _start",
     "_start:",
-    "    la sp, __stack_top",
-    "    la t0, __bss_start",
-    "    la t1, __bss_end",
-    "1:  bgeu t0, t1, 2f",
-    "    sd zero, 0(t0)",
-    "    addi t0, t0, 8",
-    "    j 1b",
-    "2:  call inflate",
+    ".option norelax",
+    "auipc s2, 2",     // BASE
+    "auipc s0, 0x100", // _start + 0x100004
+    "jal s4, 1f",
+    ".incbin \"boot/payload.bin\"",
+    ".p2align 1",
+    ".byte {M0}, {M1}, {M2}, {M3}, {M4}, {M5}",
+    ".p2align 1",
+    "1: lui a0, 6",    // turn on floating point
+    "csrs sstatus, a0",
+    "2: auipc s5, 0",
+    // Fill 3 MiB, starting with the history before the output.
+    "lui a1, {V} >> 12",
+    "addi a2, s2, -32",
+    "lui a3, 0xc0",
+    "3: sw a1, 0(a2)",
+    "addi a2, a2, 4",
+    "addi a3, a3, -1",
+    "bnez a3, 3b",
+    "li t1, {LR}",
+    "fmv.w.x fa3, t1",
+    "lui a0, {D} >> 12",
+    "fmv.w.x fa4, a0",
+    "lui a0, {A} >> 12",
+    "fmv.w.x fa6, a0",
+    "lui s7, 0x3f800",
+    "fmv.w.x fa5, s7",
+    "li s1, 0",
+    "li s3, 1",
+    "4: andi s6, s2, 1", // next byte
+    "addi s6, s6, 2",
+    "5: srliw a0, s3, 24", // next bit
+    "bnez a0, 6f",
+    "lbu a0, 0(s4)",
+    "slli s3, s3, 8",
+    "slli s1, s1, 8",
+    "add s1, s1, a0",
+    "addi s4, s4, 1",
+    "j 5b",
+    "6: li t0, -1",
+    "7: slli a4, s6, 5", // two passes over the models: predict, then learn
+    "sub a4, s0, a4",
+    "fmv.w.x fa0, zero",
+    "mv a3, s5",
+    "8: lbu a2, -{MASKS}(a3)",
+    "addi a3, a3, 1",
+    "mv t3, a2",
+    "mv a1, a2",
+    "mv a0, s2",
+    "9: beqz a2, 11f",
+    "addi a0, a0, -1",
+    "andi a5, a2, 1",
+    "beqz a5, 10f",
+    "lbu a5, 0(a0)",
+    "add a1, a1, a5",
+    "mulw a1, a1, t1",
+    "10: srli a2, a2, 1",
+    "j 9b",
+    "11: add a1, a1, s6",
+    "mulw a1, a1, t1",
+    "srliw a1, a1, 14",
+    "slli a1, a1, 3",
+    "add a1, a1, s0",
+    "lw a0, 0(a1)",
+    "lw a2, 4(a1)",
+    "sub a0, a0, a2",
+    "fcvt.s.w ft0, a0",
+    "flw fa1, 0(a4)",
+    "bltz t0, 12f",
+    "fmadd.s fa1, fa2, ft0, fa1",
+    "fsw fa1, 0(a4)",
+    "add a0, a1, t0",
+    "sub a1, a1, t0",
+    "flw ft1, 0(a0)",
+    "fadd.s ft1, ft1, fa5",
+    "fsw ft1, 0(a0)",
+    "flw ft1, 4(a1)",
+    "fmadd.s ft1, ft1, fa4, fa6",
+    "fsw ft1, 4(a1)",
+    "12: fmadd.s fa0, fa1, ft0, fa0",
+    "addi a4, a4, 4",
+    "bnez t3, 8b",
+    "bgez t0, 14f",
+    "fcvt.w.s a0, fa0, rtz",
+    "add a0, a0, s7",
+    "fmv.w.x fa0, a0",
+    "fadd.s fa1, fa0, fa5",
+    "fdiv.s fa0, fa0, fa1",
+    "fcvt.s.lu fa1, s3",
+    "fmul.s fa1, fa1, fa0",
+    "fcvt.lu.s a0, fa1, rtz",
+    "li t0, 0",
+    "fsub.s fa0, fa5, fa0",
+    "bltu s1, a0, 13f",
+    "li t0, 4",
+    "fsub.s fa0, fa0, fa5",
+    "sub s1, s1, a0",
+    "sub a0, s3, a0",
+    "13: mv s3, a0",
+    "fmul.s fa2, fa0, fa3",
+    "j 7b",
+    "14: slli s6, s6, 1",
+    "snez t0, t0",
+    "add s6, s6, t0",
+    "srli a0, s6, 9",
+    "beqz a0, 5b",
+    "sb s6, 0(s2)",
+    "addi s2, s2, 1",
+    "bltu s4, s5, 4b",
+    "fence.i",
+    "j kernel",
+    V = const V, LR = const LR, D = const D, A = const A,
+    MASKS = const (MASKS.len() + 1 & !1) + 6, // bytes from the masks to s5
+    M0 = const MASKS[0], M1 = const MASKS[1], M2 = const MASKS[2], M3 = const MASKS[3], M4 = const MASKS[4], M5 = const MASKS[5],
 );
-
-// The compiler may emit these; keep them tiny.
-global_asm!(
-    ".global memcpy, memset",
-    "memcpy:", "    mv a3, a0", "    add a2, a1, a2",
-    "3:  beq a1, a2, 4f", "    lb a4, 0(a1)", "    sb a4, 0(a3)",
-    "    addi a1, a1, 1", "    addi a3, a3, 1", "    j 3b", "4:  ret",
-    "memset:", "    mv a3, a0", "    add a2, a0, a2",
-    "5:  beq a3, a2, 6f", "    sb a1, 0(a3)", "    addi a3, a3, 1", "    j 5b", "6:  ret",
-);
-
-const K: u64 = 0xffffffff9E3779B1u64;
-const MASKS: [(u8, u32); 7] = [(0, 0), (17, 0), (3, 1), (2, 1), (4, 1), (8, 0), (10, 1)];
-const BASE: u64 = 3;
-const BOOST: u32 = 1;
-const PAYLOAD: &[u8] = include_bytes!("payload.bin");
-const TARGET: *mut u8 = 0x8020_0000 as *mut u8;
-
-static mut TABLE: [u8; 1 << 20] = [0; 1 << 20];
-
-#[unsafe(no_mangle)]
-extern "C" fn inflate() -> ! {
-    let len = u32::from_le_bytes([PAYLOAD[0], PAYLOAD[1], PAYLOAD[2], PAYLOAD[3]]) as usize;
-    let inp = &PAYLOAD[4..];
-    // SAFETY: inflate runs once and nothing else touches TABLE.
-    let t = unsafe { &mut *&raw mut TABLE };
-    // Earlier output bytes are the model's history; buf index i maps to TARGET[i-8], zero before that.
-    let get = |i: usize| -> u64 {
-        // SAFETY: only reads bytes already written this run.
-        if i >= 8 { unsafe { *TARGET.add(i - 8) as u64 } } else { 0 }
-    };
-    let mut ipos = 0usize;
-    let mut code: u32 = 0;
-    for _ in 0..4 {
-        let b = if ipos < inp.len() { inp[ipos] } else { 0 };
-        ipos += 1;
-        code = (code << 8) | b as u32;
-    }
-    let mut range: u32 = 0xFFFF_FFFF;
-    let mut slots = [0usize; 16];
-    for j in 0..len {
-        let pos = 8 + j;
-        let mut ctx: u64 = 2;
-        let mut byte: u8 = 0;
-        for _ in 0..8 {
-            let mut n0 = BASE;
-            let mut n1 = BASE;
-            for i in 0..MASKS.len() {
-                let (m, w) = MASKS[i];
-                let mut h = ((m as u64) << 10) + ctx;
-                let mut mm = m;
-                let mut p = pos;
-                loop {
-                    p -= 1;
-                    h = h.wrapping_add(get(p).wrapping_mul((mm as u64) & 1)).wrapping_mul(K);
-                    mm >>= 1;
-                    if mm == 0 {
-                        break;
-                    }
-                }
-                let s = ((h << 20 >> 45) << 1) as usize;
-                slots[i] = s;
-                let (a, z) = (t[s] as u64, t[s + 1] as u64);
-                let ww = w + if a == 0 || z == 0 { BOOST } else { 0 };
-                n0 += a << ww;
-                n1 += z << ww;
-            }
-            let p0 = ((n0 * 4096 / (n0 + n1)).max(1).min(4095)) as u32;
-            let bound = (range >> 12) * p0;
-            let bit;
-            if code < bound {
-                range = bound;
-                bit = 0usize;
-            } else {
-                code -= bound;
-                range -= bound;
-                bit = 1usize;
-            }
-            while range < (1 << 24) {
-                let b = if ipos < inp.len() { inp[ipos] } else { 0 };
-                ipos += 1;
-                code = (code << 8) | b as u32;
-                range <<= 8;
-            }
-            for i in 0..MASKS.len() {
-                let s = slots[i];
-                t[s + bit] = t[s + bit].wrapping_add(1);
-                let o = s + 1 - bit;
-                t[o] = (t[o] + 1) / 2;
-            }
-            ctx = ctx * 2 + bit as u64;
-            byte = byte * 2 + bit as u8;
-        }
-        // SAFETY: j < len, within the decompressed kernel's area.
-        unsafe { *TARGET.add(j) = byte };
-    }
-    // SAFETY: the kernel is fully written; make the CPU see it and run it.
-    unsafe { asm!("fence.i", "jr {0}", in(reg) TARGET, options(noreturn)) };
-}
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {

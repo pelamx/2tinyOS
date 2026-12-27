@@ -1,6 +1,6 @@
 # 2tinyOS
 
-Rust ile sıfırdan yazılmış, çok küçük bir RISC-V işletim sistemi. Açılış dosyası **7.248 bayt**
+Rust ile sıfırdan yazılmış, çok küçük bir RISC-V işletim sistemi. Açılış dosyası **5.736 bayt**
 (Rust 1.101 ile) ve dış kütüphane kullanmıyor. QEMU'da çalışır; gerçek donanımda denenmedi.
 
 Bu boyutun içinde şunlar var:
@@ -70,7 +70,7 @@ Programların kullanabildiği her şey `user/sys.rs` içinde. Diskte aynı adlı
 | `src/builtins.rs` | Derleyicinin çağırdığı küçük bellek fonksiyonları |
 | `src/selftest.rs` | Yalnızca testlerdeki `crash` komutu |
 | `user/` | Kullanıcı programları |
-| `boot/`, `tools/squash.rs`, `build-img.sh` | Çekirdeği (8.928 bayt) sıkıştırıp kendi kendini açan dosyaya çevirir |
+| `boot/`, `tools/squash.rs`, `build-img.sh` | Çekirdeği (yaklaşık 9 KB) sıkıştırıp kendi kendini açan dosyaya çevirir |
 | `tools/mkdisk.rs` | Programları disk dosyasına koyan araç (Mac'te çalışır) |
 
 ## Test

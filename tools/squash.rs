@@ -1,66 +1,134 @@
-use std::env; use std::fs;
-const K: u64 = 0xffffffff9E3779B1u64;
+//! Compresses the kernel for boot/stub.rs: squash KERNEL OUTPUT
+use std::{env, fs};
+include!("../boot/model.rs");
 
-fn flat(e:&[u8])->Vec<u8>{ if e.len()<4 || &e[..4]!=b"\x7fELF"{return e.to_vec()} let g=|o:usize,n:usize|(0..n).rev().fold(0usize,|a,i|a<<8|e[o+i] as usize);
- let (ph,sz,n)=(g(32,8),g(54,2),g(56,2)); let mut out:Vec<u8>=vec![]; let mut base=0usize;
- for i in 0..n{let p=ph+i*sz; if g(p,4)!=1{continue} let (o,v,f)=(g(p+8,8),g(p+16,8),g(p+32,8)); if f==0{continue} if out.is_empty(){base=v} if v<base{continue} out.resize(v-base,0); out.extend(&e[o..o+f]);} out}
+/// Where the kernel is linked to run (linker.ld).
+const BASE: usize = 0x8020_2000;
 
-// Ortak model. Masks (maske, agirlik); base; boost.
-struct Model{ t:Vec<u8>, m:Vec<(u8,u32)>, base:u64, boost:u32 }
-impl Model{
- fn new()->Self{ Model{ t:vec![0u8;1<<20], m:vec![(0,0),(17,0),(3,1),(2,1),(4,1),(8,0),(10,1)], base:3, boost:1 } }
- // buf: 8 bayt sifir + veri. pos: buf icindeki konum. ctx: byte-ici durum.
- fn predict(&self, buf:&[u8], pos:usize, ctx:u64, slots:&mut [usize;16])->u32{
-   let mut n=[self.base;2];
-   for (i,&(m,w)) in self.m.iter().enumerate(){
-     let mut h=((m as u64)<<10)+ctx; let mut mm=m; let mut p=pos;
-     loop{ p-=1; h=h.wrapping_add(buf[p] as u64*(mm as u64&1)).wrapping_mul(K); mm>>=1; if mm==0{break} }
-     let s=((h<<20>>45)<<1) as usize; slots[i]=s;
-     let (a,z)=(self.t[s] as u64,self.t[s+1] as u64);
-     let ww=w+if a==0||z==0{self.boost}else{0}; n[0]+=a<<ww; n[1]+=z<<ww;
-   }
-   // p0 = P(bit==0), 12-bit
-   ((n[0]*4096/(n[0]+n[1])).max(1).min(4095)) as u32
- }
- fn update(&mut self, slots:&[usize;16], bit:usize){
-   for i in 0..self.m.len(){ let s=slots[i]; self.t[s+bit]=self.t[s+bit].wrapping_add(1);
-     let o=s+1-bit; self.t[o]=(self.t[o]+1)/2; }
- }
+/// The kernel's bytes as they lie in memory.
+fn flat(e: &[u8]) -> Vec<u8> {
+    let g = |o: usize, n: usize| (0..n).rev().fold(0, |a, i| a << 8 | e[o + i] as usize);
+    let mut out = vec![];
+    for i in 0..g(56, 2) {
+        let p = g(32, 8) + i * g(54, 2);
+        let (offset, addr, size) = (g(p + 8, 8), g(p + 16, 8), g(p + 32, 8));
+        if g(p, 4) == 1 && size > 0 {
+            out.resize(addr - BASE, 0);
+            out.extend(&e[offset..offset + size]);
+        }
+    }
+    out
 }
 
-struct Enc{ low:u64, range:u32, out:Vec<u8> }
-impl Enc{ fn new()->Self{Enc{low:0,range:0xFFFFFFFF,out:vec![]}}
- fn encode(&mut self,p0:u32,bit:usize){
-   let bound=(self.range>>12)*p0;
-   if bit==0 { self.range=bound; }
-   else { let nl=self.low+bound as u64;
-     if (nl>>32)!=0 { let mut i=self.out.len(); loop{ assert!(i>0,"carry underflow"); i-=1; if self.out[i]==0xFF{self.out[i]=0;}else{self.out[i]+=1;break;} } }
-     self.low=nl&0xFFFFFFFF; self.range-=bound; }
-   while self.range<(1<<24){ self.out.push((self.low>>24) as u8); self.low=(self.low<<8)&0xFFFFFFFF; self.range<<=8; }
- }
- fn finish(&mut self){ for _ in 0..4{ self.out.push((self.low>>24) as u8); self.low=(self.low<<8)&0xFFFFFFFF; } }
-}
-struct Dec<'a>{ code:u32, range:u32, inp:&'a [u8], pos:usize }
-impl<'a> Dec<'a>{ fn new(inp:&'a [u8])->Self{ let mut code=0u32; let mut d=Dec{code:0,range:0xFFFFFFFF,inp,pos:0}; for _ in 0..4{ code=(code<<8)|d.next() as u32; } d.code=code; d }
- fn next(&mut self)->u8{ let b=if self.pos<self.inp.len(){self.inp[self.pos]}else{0}; self.pos+=1; b }
- fn decode(&mut self,p0:u32)->usize{ let bound=(self.range>>12)*p0; let bit;
-   if self.code<bound { self.range=bound; bit=0 } else { self.code-=bound; self.range-=bound; bit=1 }
-   while self.range<(1<<24){ self.code=(self.code<<8)|self.next() as u32; self.range<<=8; } bit }
+const CELLS: usize = 1 << 18;
+
+struct Model { cells: Vec<[f32; 2]>, weights: Vec<[f32; 8]> }
+
+impl Model {
+    /// Codes one byte; coder gets the chance of a zero bit and returns the bit.
+    fn byte(&mut self, buf: &[u8], mut coder: impl FnMut(f32) -> usize) -> u8 {
+        let mut ctx = 2 | buf.len() & 1;
+        while ctx < 512 {
+            let mut found = [(0, 0.0); 8];
+            let mut x = 0.0;
+            for (i, &mask) in MASKS.iter().enumerate() {
+                let mut hash = mask as u32;
+                for n in (0..8).filter(|n| mask >> n & 1 != 0) {
+                    hash = hash.wrapping_add(buf[buf.len() - 1 - n] as u32).wrapping_mul(LR);
+                }
+                let cell = (hash.wrapping_add(ctx as u32).wrapping_mul(LR) >> 14) as usize;
+                let [zeros, ones] = self.cells[cell];
+                // The bits of a float are close to its logarithm.
+                let stretch = (zeros.to_bits() as i32 - ones.to_bits() as i32) as f32;
+                x = self.weights[ctx][i].mul_add(stretch, x);
+                found[i] = (cell, stretch);
+            }
+            let odds = f32::from_bits((x as i32 + 0x3f80_0000) as u32);
+            let p = odds / (odds + 1.0);
+            let bit = coder(p);
+            let error = if bit == 0 { 1.0 - p } else { 1.0 - p - 1.0 };
+            for i in 0..MASKS.len() {
+                // Read again: two models may share a cell.
+                let c = &mut self.cells[found[i].0];
+                let stretch = (c[0].to_bits() as i32 - c[1].to_bits() as i32) as f32;
+                let w = &mut self.weights[ctx][i];
+                *w = (error * f32::from_bits(LR)).mul_add(stretch, *w);
+                c[bit] += 1.0;
+                c[1 - bit] = c[1 - bit].mul_add(f32::from_bits(D), f32::from_bits(A));
+            }
+            ctx = ctx * 2 + bit;
+        }
+        ctx as u8
+    }
 }
 
-fn compress(d:&[u8])->Vec<u8>{ let mut buf=vec![0u8;8]; buf.extend(d); let mut mo=Model::new(); let mut e=Enc::new(); let mut sl=[0usize;16];
- for pos in 8..buf.len(){ let byte=buf[pos]; let mut ctx=2u64;
-   for k in (0..8).rev(){ let b=(byte>>k&1) as usize; let p0=mo.predict(&buf,pos,ctx,&mut sl); e.encode(p0,b); mo.update(&sl,b); ctx=ctx*2+b as u64; } }
- e.finish(); e.out }
-fn decompress(c:&[u8],len:usize)->Vec<u8>{ let mut buf=vec![0u8;8]; let mut mo=Model::new(); let mut dc=Dec::new(c); let mut sl=[0usize;16];
- for _ in 0..len{ let mut ctx=2u64; let mut byte=0u8;
-   for _ in 0..8{ let p0=mo.predict(&buf,buf.len(),ctx,&mut sl); let b=dc.decode(p0); mo.update(&sl,b); byte=byte*2+b as u8; ctx=ctx*2+b as u64; }
-   buf.push(byte); }
- buf[8..].to_vec() }
+fn model() -> (Model, Vec<u8>) {
+    // The stub fills the 32 bytes before the output too, and they count as history.
+    let v = f32::from_bits(V);
+    (Model { cells: vec![[v; 2]; CELLS], weights: vec![[v; 8]; 512] }, V.to_le_bytes().repeat(8))
+}
 
-fn main(){ let a:Vec<String>=env::args().collect(); let raw=fs::read(&a[1]).unwrap(); let d=flat(&raw);
- let c=compress(&d); let back=decompress(&c,d.len());
- println!("duz {} sikistirilmis {} oran {:.1}%", d.len(), c.len(), c.len() as f64*100.0/d.len() as f64);
- if back==d { println!("gidis-donus: TAMAM"); } else { println!("gidis-donus: HATA (ilk fark {})", (0..d.len()).find(|&i| i>=back.len()||back[i]!=d[i]).unwrap_or(d.len())); std::process::exit(1); }
- if a.len()>2 { let mut o=(d.len() as u32).to_le_bytes().to_vec(); o.extend(&c); fs::write(&a[2],&o).unwrap(); }
+fn compress(data: &[u8]) -> Vec<u8> {
+    let (mut model, mut buf) = model();
+    let (mut low, mut range, mut out) = (0usize, 1usize << 24, vec![]);
+    let carry = |out: &mut Vec<u8>, low: &mut usize| {
+        if *low >> 32 != 0 {
+            *low &= 0xffff_ffff;
+            for byte in out.iter_mut().rev() { *byte = byte.wrapping_add(1); if *byte != 0 { break } }
+        }
+    };
+    for &byte in data {
+        let mut n = 8;
+        model.byte(&buf, |p| {
+            while range >> 24 == 0 { out.push((low >> 24) as u8); low = low << 8 & 0xffff_ffff; range <<= 8; }
+            n -= 1;
+            let bit = (byte >> n & 1) as usize;
+            let bound = (range as f32 * p) as usize;
+            assert!(bound > 0 && bound < range);
+            if bit == 0 { range = bound } else { low += bound; range -= bound; carry(&mut out, &mut low); }
+            bit
+        });
+        buf.push(byte);
+    }
+    // The shortest ending that decodes the same whatever bytes follow it.
+    let end = low + range;
+    for bytes in 1..=4 {
+        let unit = 1usize << (32 - 8 * bytes);
+        let mut value = low.next_multiple_of(unit);
+        if value + unit <= end {
+            carry(&mut out, &mut value);
+            out.extend(&(value as u32).to_be_bytes()[..bytes]);
+            break;
+        }
+    }
+    assert_eq!(out.remove(0), 0);
+    out
+}
+
+fn decompress(data: &[u8], len: usize, filler: u8) -> Vec<u8> {
+    let (mut model, mut buf) = model();
+    let start = buf.len();
+    let (mut code, mut range, mut input, mut read) = (0, 1usize, data.iter(), 0);
+    while buf.len() < start + len {
+        // The stub stops after a byte once it has read this far.
+        assert!(read < data.len() + 6);
+        let byte = model.byte(&buf, |p| {
+            while range >> 24 == 0 { range <<= 8; read += 1; code = code << 8 | *input.next().unwrap_or(&filler) as usize; }
+            let bound = (range as f32 * p) as usize;
+            if code < bound { range = bound; 0 } else { code -= bound; range -= bound; 1 }
+        });
+        buf.push(byte);
+    }
+    buf.split_off(start)
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let kernel = flat(&fs::read(&args[1]).unwrap());
+    let data = compress(&kernel);
+    for filler in [0, 255] {
+        assert!(decompress(&data, kernel.len(), filler) == kernel);
+    }
+    println!("kernel {} -> {}", kernel.len(), data.len());
+    fs::write(&args[2], data).unwrap();
 }

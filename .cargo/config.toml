@@ -3,9 +3,20 @@ target = "riscv64gc-unknown-none-elf"
 
 [target.riscv64gc-unknown-none-elf]
 runner = "./qemu.sh"
-# Only for size; found by trying values.
+# Only for size after compression; found by trying values.
 rustflags = [
     "-Cllvm-args=-inline-threshold=20",
     "-Cllvm-args=-tail-merge-size=1",
     "-Cllvm-args=-min-jump-table-entries=100",
+    "-Cllvm-args=-disable-machine-licm",
+    "-Cllvm-args=-enable-misched=false",
+    "-Cllvm-args=-regalloc=basic",
+    "-Cllvm-args=-riscv-enable-machine-combiner=false",
+    "-Cllvm-args=-enable-machine-outliner=never",
+    "-Cllvm-args=-disable-block-placement",
+    "-Cllvm-args=-consthoist-with-block-frequency=false",
+    "-Cllvm-args=-disable-copyprop",
+    "-Cllvm-args=-inline-call-penalty=10",
+    "-Cllvm-args=-hoist-common-insts",
+    "-Cllvm-args=-disable-preheader-prot",
 ]
