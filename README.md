@@ -1,4 +1,4 @@
-# os
+# tinyOS
 
 Rust ile sıfırdan yazılmış, çok küçük bir RISC-V işletim sistemi. Çekirdek dosyası **8.928 bayt**
 (Rust 1.101 ile) ve dış kütüphane kullanmıyor. QEMU'da çalışır; gerçek donanımda denenmedi.
