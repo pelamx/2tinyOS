@@ -1,12 +1,12 @@
 # 2tinyOS
 
-Rust ile sıfırdan yazılmış, çok küçük bir RISC-V işletim sistemi. Açılış dosyası **6.254 bayt**
+Rust ile sıfırdan yazılmış, çok küçük bir RISC-V işletim sistemi. Açılış dosyası **6.380 bayt**
 (Rust 1.101 ile) ve dış kütüphane kullanmıyor. QEMU'da çalışır; gerçek donanımda denenmedi.
 
 Bu boyutun içinde şunlar var:
 
 - komut satırı
-- zamanlayıcıyla bölünen, aynı anda çalışan programlar
+- zamanlayıcıyla bölünen, bütün işlemci çekirdeklerinde aynı anda çalışan programlar
 - sayfa tabloları: her program kendi belleğinde, çekirdekten yalıtılmış çalışır
 - ELF yükleyici ve sistem çağrıları
 - virtio disk sürücüsü ve basit bir dosya sistemi
@@ -89,7 +89,7 @@ dosyasına dokunmaz.
 ## Sınırlar
 
 - En fazla 64 dosya, dosya başına 64 KB; klasör yok.
-- Görev sayısını yalnızca bellek sınırlar: 8 MB ile yaklaşık 135 küçük program. Tek işlemci çekirdeği kullanır.
+- Görev sayısını yalnızca bellek sınırlar: 8 MB ile yaklaşık 135 küçük program.
 - Programlar ondalıklı sayı kullanamaz.
 - TCP/IP çekirdekte değil, `web` programının içinde. Şifreleme (https) yok. Ağı aynı anda tek program
   kullanabilir ve her program ham paket gönderebilir.

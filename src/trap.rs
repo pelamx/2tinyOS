@@ -1,6 +1,8 @@
 //! Exceptions, the timer interrupt and switching between saved register sets.
 
 use core::arch::{asm, global_asm};
+use core::ptr;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::sbi::Hex;
 use crate::{mem, print, sbi, syscall, task};
@@ -17,12 +19,29 @@ const USER_64_BIT: usize = 2 << 32;
 // shortcut: QEMU virt's clock rate; read it from the device tree when supporting other boards
 pub const TICKS_PER_MS: u64 = 10_000;
 
-/// A paused task's program counter (in slot 0), registers x1 to x31 and sstatus.
+/// A paused task's program counter (in slot 0), registers x1 to x31 and sstatus. The last slot is
+/// the trap stack of the core that runs the task.
 #[repr(C)]
-pub struct Frame(pub [usize; 33]);
+pub struct Frame(pub [usize; 34]);
+
+/// Held by the core that runs kernel code. The shell is kernel code too: it holds the lock until it
+/// sleeps, and a core that switches to it keeps the lock.
+static LOCK: AtomicUsize = AtomicUsize::new(0);
+
+pub fn lock() {
+    while LOCK.swap(1, Ordering::Acquire) != 0 {}
+}
+
+pub fn unlock() {
+    LOCK.store(0, Ordering::Release);
+}
 
 impl Frame {
-    pub const ZERO: Frame = Frame([0; 33]);
+    fn is_user(&self) -> bool {
+        self.0[32] & FROM_KERNEL == 0
+    }
+
+    pub const ZERO: Frame = Frame([0; 34]);
 
     pub fn user(pc: usize, stack_top: usize, arg0: usize, arg1: usize) -> Frame {
         let mut frame = Frame::ZERO;
@@ -53,8 +72,10 @@ global_asm!(
     "    csrr t0, sstatus",
     "    sd t0, 32*8(sp)",
     "    mv a0, sp",
-    "    la sp, __trap_stack_top",
+    "    ld sp, 33*8(sp)",
     "    call handle_trap",
+    "leave_trap:",
+    "    sd sp, 33*8(a0)",
     "    mv sp, a0",
     "    csrw sscratch, sp",
     "    ld t0, 0(sp)",
@@ -66,22 +87,70 @@ global_asm!(
     "    .endr",
     "    ld sp, 2*8(sp)",
     "    sret",
+    // The firmware starts the other cores here, with the page for their trap stack in a1.
+    "hart_entry:",
+    "    lui sp, 1",
+    "    add sp, sp, a1",
+    "    call hart_main",
+    "    j leave_trap",
 );
 
+unsafe extern "C" {
+    static __trap_stack_top: u8;
+    fn hart_entry();
+}
+
+/// Starts multitasking on all cores.
 pub fn init() {
+    lock();
+    let shell = task::init();
+    // SAFETY: nobody else uses the frame yet.
+    unsafe { (*shell).0[33] = (&raw const __trap_stack_top).addr() };
+    init_core(shell);
+    for id in 0.. {
+        // shortcut: assumes cores are numbered without gaps, as on QEMU; read the device tree otherwise
+        let Some(stack) = mem::alloc() else { break };
+        let error = sbi::start_core(id, hart_entry as *const () as usize, ptr::from_mut(stack).addr());
+        if error != 0 {
+            mem::free(stack);
+            if error != sbi::ALREADY_STARTED {
+                break;
+            }
+        }
+    }
+}
+
+fn init_core(current: *mut Frame) {
     schedule_tick();
     // SAFETY: trap_entry is 4-byte aligned and restores the interrupted code's registers.
     unsafe {
         asm!(
-            "csrw sscratch, {frame}",
+            "csrw sscratch, {current}",
             "la {tmp}, trap_entry",
             "csrw stvec, {tmp}",
             "csrs sie, {enabled}",
-            frame = in(reg) task::init(),
+            current = in(reg) current,
             tmp = out(reg) _,
             enabled = in(reg) 1 << 5 | 1 << 1,
         );
     }
+}
+
+/// The other cores' main function; returns the first task to run.
+#[unsafe(no_mangle)]
+extern "C" fn hart_main() -> *mut Frame {
+    lock();
+    init_core(ptr::null_mut());
+    unlock_for(task::schedule())
+}
+
+/// Gives up the lock unless the shell runs next.
+fn unlock_for(next: *mut Frame) -> *mut Frame {
+    // SAFETY: schedule returns a task that only this core uses.
+    if unsafe { (*next).is_user() } {
+        unlock();
+    }
+    next
 }
 
 /// Lets other tasks run. This is the only place where the kernel itself can be interrupted, so
@@ -104,6 +173,15 @@ pub fn schedule_tick() {
 
 #[unsafe(no_mangle)]
 extern "C" fn handle_trap(frame: *mut Frame) -> *mut Frame {
+    // SAFETY: trap_entry passes the interrupted task's saved registers.
+    let from_user = unsafe { (*frame).is_user() };
+    if from_user {
+        lock();
+    }
+    unlock_for(handle(frame, from_user))
+}
+
+fn handle(frame: *mut Frame, from_user: bool) -> *mut Frame {
     let (cause, pc, value): (usize, usize, usize);
     // SAFETY: only reads the registers describing this trap.
     unsafe {
@@ -128,8 +206,6 @@ extern "C" fn handle_trap(frame: *mut Frame) -> *mut Frame {
     if cause == USER_ECALL {
         return syscall::handle(frame);
     }
-    // SAFETY: trap_entry passes the interrupted task's saved registers.
-    let from_user = unsafe { (*frame).0[32] } & FROM_KERNEL == 0;
     let name = match cause {
         13 | 15 if !from_user && mem::is_stack_guard(value) => "yığın taşması",
         0 | 1 | 12 => "çalıştırma hatası",

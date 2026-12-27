@@ -53,6 +53,10 @@ fn execute(line: &[u8]) {
             let id = args.iter().try_fold(0, |id, &byte| Some(id * 10 + digit(byte)?)).unwrap_or(0);
             if !task::kill(id) {
                 print!("durdurulamaz\n");
+            } else {
+                while task::is_alive(id) {
+                    task::sleep_ms(1);
+                }
             }
         }
         // shutdown

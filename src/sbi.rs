@@ -31,6 +31,18 @@ pub fn set_timer(deadline: u64) {
     call(0x54494d45, 0, deadline as usize, 0); // "TIME" extension
 }
 
+pub const ALREADY_STARTED: isize = -6;
+
+/// Starts another core at `entry` with `arg` in a1; returns 0 or an error.
+pub fn start_core(id: usize, entry: usize, arg: usize) -> isize {
+    let ret;
+    // SAFETY: the "HSM" extension preserves every register except a0 and a1.
+    unsafe {
+        asm!("ecall", inlateout("a0") id => ret, inlateout("a1") entry => _, in("a2") arg, in("a6") 0, in("a7") 0x48534d)
+    };
+    ret
+}
+
 pub fn shutdown() -> ! {
     call(0x53525354, 0, 0, 0); // "SRST" extension, type 0 = shutdown
     loop {

@@ -28,7 +28,7 @@ pub const USER_STACK_BOTTOM: usize = USER_STACK_TOP - 16 * 1024;
 pub struct Page([u64; 512]);
 
 /// Free pages form a linked list: each one's first word points to the next.
-// shortcut: no lock, because there is one core and kernel code is not interrupted
+// shortcut: no lock, because kernel code holds the one in trap.rs
 static FREE: AtomicPtr<Page> = AtomicPtr::new(ptr::null_mut());
 
 /// Returns a zeroed page, or None when memory is full.
@@ -186,11 +186,11 @@ impl Drop for AddressSpace {
     }
 }
 
-/// Switches to a program's memory, or to the kernel's own table for None.
+/// Switches this core to a program's memory (and sees code that another core just loaded there), or to the kernel's own table for None.
 pub fn activate(space: Option<&mut AddressSpace>) {
     let satp = space.map_or(KERNEL_SATP.load(Relaxed), |space| satp(space.root));
     // SAFETY: every table maps all kernel code, data and stacks at the same addresses.
-    unsafe { asm!("sfence.vma", "csrw satp, {}", "sfence.vma", in(reg) satp) };
+    unsafe { asm!("sfence.vma", "csrw satp, {}", "sfence.vma", "fence.i", in(reg) satp) };
 }
 
 // Addresses defined in linker.ld.

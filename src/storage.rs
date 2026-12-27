@@ -22,6 +22,6 @@ pub fn init() -> bool {
 /// Runs `f` with the file system and a buffer for one file. Calls must not be nested.
 // shortcut: everything else waits during disk access; needs a sleeping lock on slow disks
 pub fn with<R>(f: impl FnOnce(&mut Fs<Disk>, &mut [u8; MAX_SIZE]) -> Result<R, Error>) -> Result<R, Error> {
-    // SAFETY: there is one core, and kernel code is not interrupted.
+    // SAFETY: kernel code holds the lock in trap.rs.
     unsafe { f((*&raw mut FS).as_mut().ok_or(Error::NoDisk)?, &mut (*&raw mut FILE).0) }
 }

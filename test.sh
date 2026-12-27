@@ -45,6 +45,10 @@ expect '.*200000 sayısından küçük 17984 asal var'
 [ "$(printf '%s\n' "$out" | grep -c '100 sayısından küçük 25 asal var$')" -eq 10 ] || fail 'short tasks'
 expect '1 primes.[0-9]{4,} ms işlemci'
 
+# Six seconds on four cores: each program gets a core of its own, and they do not share one.
+boot "$long$long$long" '' 'ps\rshutdown\r'
+[ "$(printf '%s\n' "$out" | grep -cE '^[1-3] primes.[4-9][0-9]{3} ms işlemci$')" -eq 3 ] || fail 'cores'
+
 # Only memory limits the number of tasks. All of these run at once and must return their memory.
 many=$(for i in $(seq 40); do printf 'hello &\\r'; done)
 boot 'mem\r'"$many" '' 'mem\rshutdown\r'

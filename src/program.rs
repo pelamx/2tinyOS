@@ -1,7 +1,5 @@
 //! The ELF loader for user programs.
 
-use core::arch::asm;
-
 use crate::mem::{AddressSpace, PAGE_SIZE, USER_STACK_BOTTOM, W, X};
 
 #[repr(C)]
@@ -60,8 +58,6 @@ pub fn load(elf: &[u8], args: &[u8]) -> Option<(AddressSpace, usize)> {
             }
         }
     }
-    // SAFETY: makes the CPU see the instructions just written.
-    unsafe { asm!("fence.i") };
     Some((space, header.entry))
 }
 

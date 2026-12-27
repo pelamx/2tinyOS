@@ -10,7 +10,7 @@ struct Queue {
 static mut QUEUE: Queue = Queue { bytes: [0; 256], start: 0, end: 0 };
 
 fn queue() -> &'static mut Queue {
-    // SAFETY: there is one core, kernel code is not interrupted, and no caller keeps the reference.
+    // SAFETY: kernel code holds the lock in trap.rs, and no caller keeps the reference.
     unsafe { &mut *&raw mut QUEUE }
 }
 

@@ -40,7 +40,7 @@ static mut NET: Option<Net> = None;
 
 /// Returns the network card. It stays off until the first call.
 pub fn device() -> Result<&'static mut Net, Error> {
-    // SAFETY: there is one core, kernel code is not interrupted, and no caller keeps the reference.
+    // SAFETY: kernel code holds the lock in trap.rs, and no caller keeps the reference.
     let net = unsafe { &mut *&raw mut NET };
     if net.is_none() {
         *net = Net::find();
