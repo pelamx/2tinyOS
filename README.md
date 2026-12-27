@@ -1,4 +1,4 @@
-# tinyOS
+# 2tinyOS
 
 Rust ile sıfırdan yazılmış, çok küçük bir RISC-V işletim sistemi. Çekirdek dosyası **8.928 bayt**
 (Rust 1.101 ile) ve dış kütüphane kullanmıyor. QEMU'da çalışır; gerçek donanımda denenmedi.
@@ -87,3 +87,7 @@ dosyasına dokunmaz.
 - Kabuk dahil en fazla 8 görev, tek işlemci çekirdeği, 8 MB bellek.
 - Programlar ondalıklı sayı kullanamaz.
 - Dosyanın üstüne yazılırken sistem aniden kapanırsa o dosya bozulabilir.
+
+## Lisans
+
+[MIT](LICENSE)
