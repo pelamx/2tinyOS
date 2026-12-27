@@ -1,7 +1,7 @@
 //! The mounted disk, shared by the shell and the system calls.
 
 use crate::fs::{Error, Fs, MAX_SIZE};
-use crate::virtio::Disk;
+use crate::disk::Disk;
 
 static mut FS: Option<Fs<Disk>> = None;
 /// Holds one whole file; too big for a stack. Aligned, so the ELF loader can read headers in place.

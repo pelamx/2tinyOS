@@ -16,7 +16,7 @@ rustflags = [
     "-Cllvm-args=-disable-block-placement",
     "-Cllvm-args=-consthoist-with-block-frequency=false",
     "-Cllvm-args=-disable-copyprop",
-    "-Cllvm-args=-inline-call-penalty=10",
     "-Cllvm-args=-hoist-common-insts",
-    "-Cllvm-args=-disable-preheader-prot",
+    "-Cllvm-args=-bonus-inst-threshold=2",
+    "-Cllvm-args=-inline-call-penalty=20",
 ]

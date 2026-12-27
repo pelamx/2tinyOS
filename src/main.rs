@@ -2,10 +2,12 @@
 #![no_main]
 
 mod builtins;
+mod disk;
 #[allow(dead_code)] // mkdisk and the user programs use the rest
 mod fs;
 mod keyboard;
 mod mem;
+mod net;
 mod program;
 mod sbi;
 #[cfg(feature = "selftest")]
@@ -36,8 +38,8 @@ global_asm!(
 
 #[unsafe(no_mangle)]
 extern "C" fn kmain() -> ! {
-    trap::init();
     mem::init();
+    trap::init();
     print!("\nMerhaba! Komutlar için help yaz.\n");
     if !storage::init() {
         print!(fs::Error::NoDisk.text(), "\n");

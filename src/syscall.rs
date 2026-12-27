@@ -2,7 +2,7 @@
 
 use crate::fs::{Error, NAME_SIZE};
 use crate::trap::Frame;
-use crate::{keyboard, storage, task};
+use crate::{keyboard, net, storage, task};
 
 // Numbers match user/sys.rs.
 const EXIT: usize = 0;
@@ -11,6 +11,9 @@ const SLEEP: usize = 2;
 const READ_KEY: usize = 3;
 const READ_FILE: usize = 4;
 const WRITE_FILE: usize = 5;
+const SEND_FRAME: usize = 6;
+const RECEIVE_FRAME: usize = 7;
+const NET_ADDRESS: usize = 8;
 
 /// Returns the registers to continue with.
 pub fn handle(frame: *mut Frame) -> *mut Frame {
@@ -38,6 +41,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             }
         },
         number @ (READ_FILE | WRITE_FILE) => file_call(number == WRITE_FILE, a0, a1, a2, a3),
+        number @ (SEND_FRAME | RECEIVE_FRAME | NET_ADDRESS) => net_call(number, a0, a1),
         _ => Err(Error::NotFound),
     };
     finish(frame, result.map_or_else(|error| error.code(), |value| value as isize));
@@ -51,6 +55,22 @@ fn finish(frame: *mut Frame, result: isize) {
         (*frame).0[0] += 4;
         (*frame).0[10] = result as usize;
     }
+}
+
+/// Receiving returns 0 when there is no frame.
+fn net_call(number: usize, buf: usize, len: usize) -> Result<usize, Error> {
+    let net = net::device()?;
+    let result = match number {
+        SEND_FRAME => net.send(len, |frame| task::copy_from_user(buf, frame)).map(|()| 0),
+        RECEIVE_FRAME => net
+            .receive(|frame| {
+                let fits = frame.len() <= len;
+                fits.then(|| task::copy_to_user(buf, frame))?.map(|()| frame.len())
+            })
+            .unwrap_or(Some(0)),
+        _ => task::copy_to_user(buf, &net.address()).map(|()| 0),
+    };
+    result.ok_or(Error::BadAddress)
 }
 
 /// Moves a whole file between the disk and the program's buffer.

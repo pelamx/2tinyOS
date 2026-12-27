@@ -12,7 +12,7 @@ rm -f "$DISK"
 ./disk.sh "$DISK" || exit 1
 
 fail() { printf '%s\nFAIL: %s\n' "$out" "$1"; exit 1; }
-expect() { printf '%s\n' "$out" | grep -qxE "$1" || fail "missing line: $1"; }
+expect() { printf '%s\n' "$out" | grep -xE "$1" >/dev/null || fail "missing line: $1"; }
 
 # Types each argument after a pause. The first pause lets the firmware finish booting (it drops
 # earlier input); later ones prove the timer keeps waking the idle shell. perl kills a hung QEMU, which ignores softer signals.
@@ -36,23 +36,28 @@ expect '[1-9][0-9]* saniyedir açık'
 expect '[0-9]{4} KB boş'
 
 # The first task never finishes, so everything after it proves tasks are switched by force.
-# Ten short tasks need more slots than the table has, so finished ones must be reused.
 short='primes 100 &\rprimes 100 &\rprimes 100 &\rprimes 100 &\rprimes 100 &\r'
 long='primes 9999999999 &\r'
 boot "$long"'primes 200000 &\recho kabuk açık\r' "$short" "$short" \
-    "ps\r$long$long$long$long$long$long$long"'shutdown\r'
+    'ps\rshutdown\r'
 expect 'kabuk açık'
 expect '.*200000 sayısından küçük 17984 asal var'
 [ "$(printf '%s\n' "$out" | grep -c '100 sayısından küçük 25 asal var$')" -eq 10 ] || fail 'short tasks'
 expect '1 primes.[0-9]{4,} ms işlemci'
-expect 'görev 7 başladı'
-expect 'görev tablosu dolu'
+
+# Only memory limits the number of tasks. All of these run at once and must return their memory.
+many=$(for i in $(seq 40); do printf 'hello &\\r'; done)
+boot 'mem\r'"$many" '' 'mem\rshutdown\r'
+expect '(.*> )?görev 40 başladı'
+[ "$(printf '%s\n' "$out" | grep 'KB boş$' | uniq | wc -l)" -eq 1 ] || fail 'memory leak'
 
 # hack must die alone, loop must not block anything, and stopped programs must return their memory.
-boot 'mem\rrun hack &\rrun hello &\rloop &\r' 'echo hala ayakta\rps\rkill 0\redit x &\r' \
+# arp comes first, because the network card keeps some memory from its first use on.
+boot 'arp\rmem\rrun hack &\rrun hello &\rloop &\r' 'echo hala ayakta\rps\rkill 0\redit x &\r' \
     'kill 1\rkill 2\rkill 3\rps\rmem\rshutdown\r'
 expect '(> )?çekirdek, kendi belleğini yazdırmayı reddetti'
 expect '(> )?çekirdek, kendi belleğinin üstüne dosya okumayı reddetti'
+expect '(> )?çekirdek, kendi belleğini ağa göndermeyi reddetti'
 expect 'hack durdu: okuma hatası \(scause=0xd, komut=0x1[0-9a-f]{4}, adres=0x80202000\)'
 expect '(> )?merhaba, ben bir kullanıcı programıyım'
 expect 'sayıyorum: 3'
@@ -65,7 +70,7 @@ boot 'write not.txt eski ve daha uzun bir yazı\rwrite not.txt kalıcı yazı\rw
     'cat sil.txt\rwrite\rrun not.txt\rcat hello\rshutdown\r'
 expect 'dosya bulunamadı'
 expect 'geçersiz ad'
-expect 'yüklenemedi'
+expect 'yüklenemedi: dosya bozuk ya da bellek dolu'
 expect 'metin değil'
 # Files must survive both a reboot and a reinstall of the programs.
 ./disk.sh "$DISK" || exit 1
@@ -83,6 +88,20 @@ expect 'ikinci ş> edit yeni.txt.*'
 expect 'durduruldu'
 expect 'kurtuldu'
 [ "$(printf '%s\n' "$out" | grep 'KB boş$' | uniq | wc -l)" -eq 1 ] || fail 'memory leak'
+
+# More rounds than the queues have places, so they must wrap around.
+boot 'arp\rarp\rarp\rarp\rarp\rarp\r' 'shutdown\r'
+[ "$(printf '%s\n' "$out" | grep -c '^ağ geçidi: 52:55:0a:00:02:02$')" -eq 6 ] || fail 'network'
+
+# A page larger than the receive window, from a small server on this computer.
+seq 1 20000 >target/page.txt
+python3 -m http.server 18099 --bind 127.0.0.1 --directory target >/dev/null 2>&1 &
+server=$!
+trap 'kill $server' EXIT
+boot 'web 10.0.2.2:18099/page.txt\r' 'web 10.0.2.2:18098\rshutdown\r'
+expect 'HTTP/1.0 200 OK'
+expect 'bağlantı reddedildi'
+printf '%s\n' "$out" | grep -E '^[0-9]+$' | cmp - target/page.txt || fail 'page'
 
 # The crash command exists only in this build.
 ./build-img.sh "$image" --features selftest || exit 1

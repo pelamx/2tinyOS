@@ -4,6 +4,7 @@ use crate::fs::Error;
 use crate::{keyboard, mem, print, program, sbi, storage, task, trap};
 
 const CTRL_C: u8 = 3;
+const LOAD_FAILED: &str = "yüklenemedi: dosya bozuk ya da bellek dolu\n";
 
 const HELP: &str = "\
 ls, cat <ad>, write <ad> <yazı>, rm <ad>
@@ -47,8 +48,9 @@ fn execute(line: &[u8]) {
         Some(5) => start_program(args),
         // kill
         Some(6) => {
-            // Task numbers have one digit, and kill refuses 0, the shell itself.
-            let id = if let &[digit @ b'0'..=b'9'] = args { (digit - b'0') as usize } else { 0 };
+            // kill refuses 0, the shell itself.
+            let digit = |byte: u8| byte.is_ascii_digit().then(|| (byte - b'0') as usize);
+            let id = args.iter().try_fold(0, |id, &byte| Some(id * 10 + digit(byte)?)).unwrap_or(0);
             if !task::kill(id) {
                 print!("durdurulamaz\n");
             }
@@ -110,7 +112,7 @@ fn start_program(line: &[u8]) {
     });
     let (space, entry) = match loaded {
         Ok(Some(program)) => program,
-        Ok(None) => return print!("yüklenemedi\n"),
+        Ok(None) => return print!(LOAD_FAILED),
         Err(Error::NotFound) => return print!("bilinmeyen komut: ", name, " (help yaz)\n"),
         Err(error) => return print!(error.text(), "\n"),
     };
@@ -120,7 +122,7 @@ fn start_program(line: &[u8]) {
             task::set_foreground(Some(id));
             wait(id);
         }
-        None => print!("görev tablosu dolu\n"),
+        None => print!(LOAD_FAILED),
     }
 }
 

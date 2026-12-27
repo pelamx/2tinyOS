@@ -1,17 +1,20 @@
 //! The shell (task 0) and user programs, switched round-robin by the timer.
 
 use core::arch::asm;
+use core::ptr;
 
 use crate::fs::NAME_SIZE;
 use crate::mem::{self, AddressSpace};
 use crate::trap::{self, Frame};
 use crate::{print, sbi};
 
-const MAX_TASKS: usize = 8;
+/// Never reached: a program takes at least 40 KB, so memory runs out first.
+const MAX_TASKS: usize = 512;
 
+/// Lives in a page of its own.
 struct Task {
     frame: Frame,
-    /// Zero-padded; empty marks a free slot.
+    /// Zero-padded.
     name: [u8; NAME_SIZE],
     /// Only user programs have one.
     space: Option<AddressSpace>,
@@ -20,14 +23,17 @@ struct Task {
 }
 
 impl Task {
-    fn is_free(&self) -> bool {
-        self.name[0] == 0
+    fn new() -> Option<&'static mut Task> {
+        const { assert!(size_of::<Task>() <= mem::PAGE_SIZE) };
+        // SAFETY: the page is big enough, and all zeros is a valid Task without a space.
+        Some(unsafe { &mut *ptr::from_mut(mem::alloc()?).cast() })
     }
 
     /// Must not run while the task's memory is active.
-    fn clear(&mut self) {
+    fn end(&'static mut self) {
         self.space = None;
-        self.name = [0; NAME_SIZE];
+        // SAFETY: the page came from alloc, and nothing refers to the task any more.
+        mem::free(unsafe { &mut *ptr::from_mut(self).cast() });
     }
 
     fn show_name(&self) {
@@ -36,17 +42,24 @@ impl Task {
 }
 
 struct Table {
-    tasks: [Task; MAX_TASKS],
+    tasks: [Option<&'static mut Task>; MAX_TASKS],
     current: usize,
+    /// The program that ran last.
+    turn: usize,
     /// The program that receives the keyboard.
     foreground: Option<usize>,
     /// When the current task was switched in.
     started: u64,
 }
 
-const EMPTY: Task = Task { frame: Frame::ZERO, name: [0; NAME_SIZE], space: None, wake_at: 0, cpu_time: 0 };
+static mut TABLE: Table =
+    Table { tasks: [const { None }; MAX_TASKS], current: 0, turn: 0, foreground: None, started: 0 };
 
-static mut TABLE: Table = Table { tasks: [EMPTY; MAX_TASKS], current: 0, foreground: None, started: 0 };
+impl Table {
+    fn current(&mut self) -> &mut Task {
+        self.tasks[self.current].as_mut().unwrap()
+    }
+}
 
 /// Calls must not be nested.
 fn with_table<R>(f: impl FnOnce(&mut Table) -> R) -> R {
@@ -57,23 +70,22 @@ fn with_table<R>(f: impl FnOnce(&mut Table) -> R) -> R {
 /// Turns the running boot code into task 0 and returns where to save its registers.
 pub fn init() -> *mut Frame {
     with_table(|table| {
-        table.tasks[0].name[..5].copy_from_slice(b"kabuk");
-        &raw mut table.tasks[0].frame
+        let shell = table.tasks[0].insert(Task::new().unwrap());
+        shell.name[..5].copy_from_slice(b"kabuk");
+        &raw mut shell.frame
     })
 }
 
-/// Starts a loaded user program; returns None when the table is full.
+/// Starts a loaded user program; returns None when memory is full.
 pub fn spawn_user(name: &[u8], space: AddressSpace, entry: usize, args_len: usize) -> Option<usize> {
     let args = mem::USER_STACK_TOP - args_len;
     let frame = Frame::user(entry, args & !15, args, args_len); // stacks must be 16-byte aligned
     with_table(|table| {
-        let id = table.tasks.iter().position(Task::is_free)?;
-        let task = &mut table.tasks[id];
+        let id = table.tasks.iter().position(Option::is_none)?;
+        let task = table.tasks[id].insert(Task::new()?);
         task.frame = frame;
         task.name[..name.len()].copy_from_slice(name);
         task.space = Some(space);
-        task.wake_at = 0;
-        task.cpu_time = 0;
         Some(id)
     })
 }
@@ -81,10 +93,7 @@ pub fn spawn_user(name: &[u8], space: AddressSpace, entry: usize, args_len: usiz
 /// Stops any task except the shell; returns whether there was one.
 pub fn kill(id: usize) -> bool {
     with_table(|table| match table.tasks.get_mut(id) {
-        Some(task) if id != 0 && !task.is_free() => {
-            task.clear();
-            true
-        }
+        Some(slot) if id != 0 => slot.take().map(Task::end).is_some(),
         _ => false,
     })
 }
@@ -93,12 +102,12 @@ pub fn kill(id: usize) -> bool {
 pub fn exit_current() {
     with_table(|table| {
         mem::activate(None);
-        table.tasks[table.current].clear();
+        table.tasks[table.current].take().map(Task::end);
     });
 }
 
 pub fn is_alive(id: usize) -> bool {
-    with_table(|table| !table.tasks[id].is_free())
+    with_table(|table| table.tasks[id].is_some())
 }
 
 pub fn set_foreground(id: Option<usize>) {
@@ -112,7 +121,7 @@ pub fn is_foreground() -> bool {
 /// Copies from the current program's memory; None if it may not read some of it.
 pub fn copy_from_user(start: usize, data: &mut [u8]) -> Option<()> {
     with_table(|table| {
-        let space = table.tasks[table.current].space.as_ref()?;
+        let space = table.current().space.as_ref()?;
         for (i, byte) in data.iter_mut().enumerate() {
             *byte = space.read_byte(start.checked_add(i)?)?;
         }
@@ -122,21 +131,21 @@ pub fn copy_from_user(start: usize, data: &mut [u8]) -> Option<()> {
 
 /// Copies to the current program's memory; None if it may not write some of it.
 pub fn copy_to_user(start: usize, data: &[u8]) -> Option<()> {
-    with_table(|table| table.tasks[table.current].space.as_mut()?.write(start, data))
+    with_table(|table| table.current().space.as_mut()?.write(start, data))
 }
 
 /// Prints the current task's name on a new line.
 pub fn show_current() {
     with_table(|table| {
         print!("\n");
-        table.tasks[table.current].show_name();
+        table.current().show_name();
     });
 }
 
 /// Prints bytes from the current program's memory; None if it may not read some of them.
 pub fn print_user(start: usize, len: usize) -> Option<()> {
     with_table(|table| {
-        let space = table.tasks[table.current].space.as_ref()?;
+        let space = table.current().space.as_ref()?;
         for addr in start..start.checked_add(len)? {
             sbi::put_byte(space.read_byte(addr)?);
         }
@@ -147,7 +156,7 @@ pub fn print_user(start: usize, len: usize) -> Option<()> {
 /// Marks the current task as asleep; it stops running at the next switch.
 pub fn set_sleep(ms: u64) {
     let wake_at = trap::now().saturating_add(ms.saturating_mul(trap::TICKS_PER_MS));
-    with_table(|table| table.tasks[table.current].wake_at = wake_at);
+    with_table(|table| table.current().wake_at = wake_at);
 }
 
 pub fn sleep_ms(ms: u64) {
@@ -158,13 +167,21 @@ pub fn sleep_ms(ms: u64) {
 /// Picks the next task to run; called only from the trap handler.
 pub fn schedule() -> *mut Frame {
     with_table(|table| {
-        table.tasks[table.current].cpu_time += trap::now() - table.started;
+        // The current task may just have ended.
+        if let Some(task) = &mut table.tasks[table.current] {
+            task.cpu_time += trap::now() - table.started;
+        }
         loop {
             let now = trap::now();
-            for step in 1..=MAX_TASKS {
-                let id = (table.current + step) % MAX_TASKS;
-                let task = &mut table.tasks[id];
-                if !task.is_free() && task.wake_at <= now {
+            // The shell goes first, so it stays quick however many programs run. It mostly sleeps.
+            for step in 0..=MAX_TASKS {
+                let id = if step == 0 { 0 } else { (table.turn + step) % MAX_TASKS };
+                if let Some(task) = &mut table.tasks[id]
+                    && task.wake_at <= now
+                {
+                    if step > 0 {
+                        table.turn = id;
+                    }
                     table.current = id;
                     table.started = now;
                     mem::activate(task.space.as_mut());
@@ -182,7 +199,7 @@ pub fn schedule() -> *mut Frame {
 pub fn list() {
     with_table(|table| {
         for (id, task) in table.tasks.iter().enumerate() {
-            if !task.is_free() {
+            if let Some(task) = task {
                 print!(id, " ");
                 task.show_name();
                 print!("\t", (task.cpu_time / trap::TICKS_PER_MS) as usize, " ms işlemci\n");

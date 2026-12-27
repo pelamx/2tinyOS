@@ -18,6 +18,9 @@ fn main(_args: &str) {
         if sys::read_file("hello", slice::from_raw_parts_mut(KERNEL, MAX_SIZE)) == Err(Error::BadAddress) {
             println!("çekirdek, kendi belleğinin üstüne dosya okumayı reddetti");
         }
+        if sys::send_frame(slice::from_raw_parts(KERNEL, 60)) == Err(Error::BadAddress) {
+            println!("çekirdek, kendi belleğini ağa göndermeyi reddetti");
+        }
         KERNEL.read_volatile();
     }
     println!("koruma çalışmadı!");

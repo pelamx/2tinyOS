@@ -15,6 +15,9 @@ const SLEEP: usize = 2;
 const READ_KEY: usize = 3;
 const READ_FILE: usize = 4;
 const WRITE_FILE: usize = 5;
+const SEND_FRAME: usize = 6;
+const RECEIVE_FRAME: usize = 7;
+const NET_ADDRESS: usize = 8;
 
 fn syscall(number: usize, args: [usize; 4]) -> Result<usize, Error> {
     let ret: isize;
@@ -57,6 +60,23 @@ pub fn read_file(name: &str, buf: &mut [u8]) -> Result<usize, Error> {
 
 pub fn write_file(name: &str, data: &[u8]) -> Result<(), Error> {
     syscall(WRITE_FILE, [name.as_ptr().addr(), name.len(), data.as_ptr().addr(), data.len()]).map(|_| ())
+}
+
+/// The network card's hardware address.
+pub fn net_address() -> Result<[u8; 6], Error> {
+    let mut address = [0; 6];
+    syscall(NET_ADDRESS, [address.as_mut_ptr().addr(), 0, 0, 0])?;
+    Ok(address)
+}
+
+/// Sends an Ethernet frame of at most 1514 bytes.
+pub fn send_frame(frame: &[u8]) -> Result<(), Error> {
+    syscall(SEND_FRAME, [frame.as_ptr().addr(), frame.len(), 0, 0]).map(|_| ())
+}
+
+/// Copies the oldest received frame into `buf` and returns its size, or 0 at once if there is none.
+pub fn receive_frame(buf: &mut [u8; 1514]) -> Result<usize, Error> {
+    syscall(RECEIVE_FRAME, [buf.as_mut_ptr().addr(), buf.len(), 0, 0])
 }
 
 /// Collects a whole print! before writing it, so other tasks' text cannot get in between.

@@ -38,6 +38,7 @@ pub enum Error {
     Disk,
     NoDisk,
     BadAddress,
+    NoNetwork,
 }
 
 impl Error {
@@ -50,6 +51,7 @@ impl Error {
             Error::Disk => "disk hatası",
             Error::NoDisk => "disk yok",
             Error::BadAddress => "geçersiz adres",
+            Error::NoNetwork => "ağ yok",
         }
     }
 
@@ -60,7 +62,7 @@ impl Error {
 
     pub fn from_code(code: isize) -> Error {
         use Error::*;
-        let all = [NotFound, BadName, TooBig, Full, Disk, NoDisk, BadAddress];
+        let all = [NotFound, BadName, TooBig, Full, Disk, NoDisk, BadAddress, NoNetwork];
         all.into_iter().find(|error| error.code() == code).unwrap_or(Disk)
     }
 }
