@@ -1,0 +1,14 @@
+#!/bin/sh
+# Usage: disk.sh IMAGE. Compiles the programs in user/ and puts them on the disk image.
+set -e
+cd "$(dirname "$0")"
+rm -rf target/user
+mkdir -p target/user
+rustc --edition=2024 -o target/mkdisk tools/mkdisk.rs
+for source in user/*.rs; do
+    name=$(basename "$source" .rs)
+    [ "$name" != sys ] || continue # shared code, not a program
+    rustc --edition=2024 -Copt-level=z -Clto -Ccodegen-units=1 -Cpanic=abort -Cstrip=symbols -Clink-arg=-Tuser/user.ld -Clink-arg=--nmagic \
+        --target riscv64gc-unknown-none-elf -o "target/user/$name" "$source"
+done
+target/mkdisk "$1" target/user/*

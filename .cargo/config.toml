@@ -1,0 +1,7 @@
+[build]
+target = "riscv64gc-unknown-none-elf"
+
+[target.riscv64gc-unknown-none-elf]
+runner = "./qemu.sh"
+# Only for size; found by trying values.
+rustflags = ["-Cllvm-args=-inline-threshold=25", "-Cllvm-args=-tail-merge-size=1"]

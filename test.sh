@@ -1,0 +1,97 @@
+#!/bin/sh
+# Boots the kernel in QEMU, types commands and checks the replies.
+cd "$(dirname "$0")" || exit 1
+export LC_ALL=C # the editor may draw half a character, which other locales reject
+export PATH="$(brew --prefix rustup)/bin:$PATH"
+cargo build --release || exit 1
+
+# A disk of its own, so the tests never touch disk.img.
+export DISK=target/test.img
+rm -f "$DISK"
+./disk.sh "$DISK" || exit 1
+
+fail() { printf '%s\nFAIL: %s\n' "$out" "$1"; exit 1; }
+expect() { printf '%s\n' "$out" | grep -qxE "$1" || fail "missing line: $1"; }
+
+features=
+# Types each argument after a pause. The first pause lets the firmware finish booting (it drops
+# earlier input); later ones prove the timer keeps waking the idle shell. perl kills a hung QEMU, which ignores softer signals.
+boot() {
+    out=$(for keys; do sleep 3; printf "$keys"; done |
+        perl -e '$pid = fork // die; if (!$pid) { exec @ARGV or die }
+            $SIG{ALRM} = sub { kill 9, $pid; exit 124 }; alarm 30;
+            waitpid $pid, 0; exit($? ? 1 : 0)' cargo run --release $features 2>&1)
+    status=$?
+    out=$(printf '%s\n' "$out" | tr -d '\r')
+    [ $status -eq 0 ] || fail "QEMU exit code $status"
+}
+
+boot 'help\recho merhaba\recho abX\177c\recho aş\177b\ryok\r' 'uptime\rmem\rshutdown\r'
+expect 'echo <yazı>, mem, uptime, shutdown'
+expect 'merhaba'
+expect 'abc'
+expect 'ab'
+expect 'bilinmeyen komut: yok \(help yaz\)'
+expect '[1-9][0-9]* saniyedir açık'
+expect '[0-9]{4} KB boş'
+
+# The first task never finishes, so everything after it proves tasks are switched by force.
+# Ten short tasks need more slots than the table has, so finished ones must be reused.
+short='primes 100 &\rprimes 100 &\rprimes 100 &\rprimes 100 &\rprimes 100 &\r'
+long='primes 9999999999 &\r'
+boot "$long"'primes 200000 &\recho kabuk açık\r' "$short" "$short" \
+    "ps\r$long$long$long$long$long$long$long"'shutdown\r'
+expect 'kabuk açık'
+expect '.*200000 sayısından küçük 17984 asal var'
+[ "$(printf '%s\n' "$out" | grep -c '100 sayısından küçük 25 asal var$')" -eq 10 ] || fail 'short tasks'
+expect '1 primes.[0-9]{4,} ms işlemci'
+expect 'görev 7 başladı'
+expect 'görev tablosu dolu'
+
+# hack must die alone, loop must not block anything, and stopped programs must return their memory.
+boot 'mem\rrun hack &\rrun hello &\rloop &\r' 'echo hala ayakta\rps\rkill 0\redit x &\r' \
+    'kill 1\rkill 2\rkill 3\rps\rmem\rshutdown\r'
+expect '(> )?çekirdek, kendi belleğini yazdırmayı reddetti'
+expect '(> )?çekirdek, kendi belleğinin üstüne dosya okumayı reddetti'
+expect 'hack durdu: okuma hatası \(scause=0xd, komut=0x1[0-9a-f]{4}, adres=0x80200000\)'
+expect '(> )?merhaba, ben bir kullanıcı programıyım'
+expect 'sayıyorum: 3'
+expect 'hala ayakta'
+expect '[1-3] loop.[0-9]{3,} ms işlemci'
+expect 'durdurulamaz'
+[ "$(printf '%s\n' "$out" | grep 'KB boş$' | uniq | wc -l)" -eq 1 ] || fail 'memory leak'
+
+boot 'write not.txt eski ve daha uzun bir yazı\rwrite not.txt kalıcı yazı\rwrite sil.txt x\rrm sil.txt\r' \
+    'cat sil.txt\rwrite\rrun not.txt\rcat hello\rshutdown\r'
+expect 'dosya bulunamadı'
+expect 'geçersiz ad'
+expect 'yüklenemedi'
+expect 'metin değil'
+# Files must survive both a reboot and a reinstall of the programs.
+./disk.sh "$DISK" || exit 1
+boot 'ls\rcat not.txt\rshutdown\r'
+expect 'kalıcı yazı'
+expect '15.not.txt'
+expect '[0-9]{3,5}.hello'
+if printf '%s\n' "$out" | grep -q 'sil\.txt'; then fail 'sil.txt was not deleted'; fi
+
+# Types into the editor: Backspace, Enter, Up, Left, Ctrl-S, Ctrl-Q. Keys after that go to the shell.
+boot 'edit yeni.txt\r' 'merhabb\177a\rikinci ş\033[A\033[DX\023\021cat yeni.txt\r' \
+    'edit yeni.txt\r' 'silinmesin\021\021cat yeni.txt\r' 'mem\rloop\r' 'x\003' 'echo kurtuldu\rmem\rshutdown\r'
+[ "$(printf '%s\n' "$out" | grep -cx 'merhabXa')" -eq 2 ] || fail 'edited text'
+expect 'ikinci ş> edit yeni.txt.*'
+expect 'durduruldu'
+expect 'kurtuldu'
+[ "$(printf '%s\n' "$out" | grep 'KB boş$' | uniq | wc -l)" -eq 1 ] || fail 'memory leak'
+
+# The crash command exists only in this build.
+features='--features selftest'
+boot 'crash okuma\r'
+expect 'kabuk durdu: okuma hatası \(scause=0xd, komut=0x802[0-9a-f]+, adres=0x0\)'
+boot 'crash kod\r'
+expect 'kabuk durdu: yazma hatası \(scause=0xf, komut=0x802[0-9a-f]+, adres=0x802[0-9a-f]+\)'
+boot 'crash veri\r'
+expect 'kabuk durdu: çalıştırma hatası \(scause=0xc, komut=(0x802[0-9a-f]+), adres=\1\)'
+boot 'crash yığın\r'
+expect 'kabuk durdu: yığın taşması \(scause=0x[df], komut=0x802[0-9a-f]+, adres=0x802[0-9a-f]+\)'
+echo PASS
