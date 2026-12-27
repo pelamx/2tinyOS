@@ -3,7 +3,8 @@
 cd "$(dirname "$0")" || exit 1
 export LC_ALL=C # the editor may draw half a character, which other locales reject
 export PATH="$(brew --prefix rustup)/bin:$PATH"
-cargo build --release || exit 1
+image=target/test-os.img
+./build-img.sh "$image" || exit 1
 
 # A disk of its own, so the tests never touch disk.img.
 export DISK=target/test.img
@@ -13,14 +14,13 @@ rm -f "$DISK"
 fail() { printf '%s\nFAIL: %s\n' "$out" "$1"; exit 1; }
 expect() { printf '%s\n' "$out" | grep -qxE "$1" || fail "missing line: $1"; }
 
-features=
 # Types each argument after a pause. The first pause lets the firmware finish booting (it drops
 # earlier input); later ones prove the timer keeps waking the idle shell. perl kills a hung QEMU, which ignores softer signals.
 boot() {
     out=$(for keys; do sleep 3; printf "$keys"; done |
         perl -e '$pid = fork // die; if (!$pid) { exec @ARGV or die }
             $SIG{ALRM} = sub { kill 9, $pid; exit 124 }; alarm 30;
-            waitpid $pid, 0; exit($? ? 1 : 0)' cargo run --release $features 2>&1)
+            waitpid $pid, 0; exit($? ? 1 : 0)' ./qemu.sh "$image" 2>&1)
     status=$?
     out=$(printf '%s\n' "$out" | tr -d '\r')
     [ $status -eq 0 ] || fail "QEMU exit code $status"
@@ -85,7 +85,7 @@ expect 'kurtuldu'
 [ "$(printf '%s\n' "$out" | grep 'KB boş$' | uniq | wc -l)" -eq 1 ] || fail 'memory leak'
 
 # The crash command exists only in this build.
-features='--features selftest'
+./build-img.sh "$image" --features selftest || exit 1
 boot 'crash okuma\r'
 expect 'kabuk durdu: okuma hatası \(scause=0xd, komut=0x802[0-9a-f]+, adres=0x0\)'
 boot 'crash kod\r'
