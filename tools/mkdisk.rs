@@ -10,13 +10,22 @@ use std::path::Path;
 #[path = "../src/fs.rs"]
 mod fs;
 
-impl fs::Disk for File {
-    fn read(&mut self, sector: usize, data: &mut fs::Sector) -> Option<()> {
-        self.read_exact_at(data, (sector * fs::SECTOR_SIZE) as u64).ok()
+struct Image {
+    file: File,
+    buffer: fs::Sector,
+}
+
+impl fs::Disk for Image {
+    fn buffer(&mut self) -> &mut fs::Sector {
+        &mut self.buffer
     }
 
-    fn write(&mut self, sector: usize, data: &fs::Sector) -> Option<()> {
-        self.write_all_at(data, (sector * fs::SECTOR_SIZE) as u64).ok()
+    fn read(&mut self, sector: usize) -> Option<()> {
+        self.file.read_exact_at(&mut self.buffer, (sector * fs::SECTOR_SIZE) as u64).ok()
+    }
+
+    fn write(&mut self, sector: usize) -> Option<()> {
+        self.file.write_all_at(&self.buffer, (sector * fs::SECTOR_SIZE) as u64).ok()
     }
 }
 
@@ -28,8 +37,8 @@ fn main() {
         file.set_len(fs::DISK_SIZE as u64).unwrap();
         file.write_all_at(fs::MAGIC, 0).unwrap();
     }
-    let disk = File::options().read(true).write(true).open(&image).unwrap();
-    let mut disk = fs::Fs::mount(disk).unwrap_or_else(|| panic!("{image} is not a disk of this system"));
+    let file = File::options().read(true).write(true).open(&image).unwrap();
+    let mut disk = fs::Fs::mount(Image { file, buffer: [0; fs::SECTOR_SIZE] }).unwrap_or_else(|| panic!("{image} is not a disk of this system"));
     for path in args {
         let name = Path::new(&path).file_name().unwrap().to_str().unwrap();
         disk.write(name.as_bytes(), &host::read(&path).unwrap()).unwrap_or_else(|e| panic!("{name}: {}", e.text()));

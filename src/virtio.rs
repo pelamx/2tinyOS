@@ -99,10 +99,10 @@ impl Disk {
         add_status(ACKNOWLEDGE);
         add_status(DRIVER);
         // Accept no optional feature, only VERSION_1 (bit 32), which is mandatory.
-        for (half, features) in [(0, 0), (1, 1)] {
-            write(registers, DRIVER_FEATURES_SELECT, half);
-            write(registers, DRIVER_FEATURES, features);
-        }
+        write(registers, DRIVER_FEATURES_SELECT, 0);
+        write(registers, DRIVER_FEATURES, 0);
+        write(registers, DRIVER_FEATURES_SELECT, 1);
+        write(registers, DRIVER_FEATURES, 1);
         add_status(FEATURES_OK);
         write(registers, QUEUE_SELECT, 0);
         if read(registers, STATUS) & FEATURES_OK == 0 || read(registers, QUEUE_SIZE_MAX) < QUEUE_LEN as u32 {
@@ -114,10 +114,13 @@ impl Disk {
         write(registers, QUEUE_SIZE, QUEUE_LEN as u32);
         // SAFETY: only computes addresses inside the page.
         let (avail, used) = unsafe { ((&raw mut (*shared).avail).addr(), (&raw mut (*shared).used).addr()) };
-        for (register, addr) in [(QUEUE_DESC, shared.addr()), (QUEUE_AVAIL, avail), (QUEUE_USED, used)] {
+        let set_address = |register, addr: usize| {
             write(registers, register, addr as u32);
-            write(registers, register + 4, (addr >> 32) as u32);
-        }
+            write(registers, register + 4, 0); // RAM ends below 4 GiB
+        };
+        set_address(QUEUE_DESC, shared.addr());
+        set_address(QUEUE_AVAIL, avail);
+        set_address(QUEUE_USED, used);
         write(registers, QUEUE_READY, 1);
         add_status(DRIVER_OK);
         Some(Disk { registers, shared, requests: 0 })
@@ -154,16 +157,17 @@ impl Disk {
 }
 
 impl crate::fs::Disk for Disk {
-    fn read(&mut self, sector: usize, data: &mut Sector) -> Option<()> {
-        self.transfer(sector, false)?;
-        // SAFETY: the device finished, and transfer's fence keeps this read after that.
-        *data = unsafe { (*self.shared).data };
-        Some(())
+    /// The device reads and writes this buffer directly.
+    fn buffer(&mut self) -> &mut Sector {
+        // SAFETY: no request is running between calls, so nothing else touches the page.
+        unsafe { &mut (*self.shared).data }
     }
 
-    fn write(&mut self, sector: usize, data: &Sector) -> Option<()> {
-        // SAFETY: no request is running, and transfer's fence keeps this write before the next one.
-        unsafe { (*self.shared).data = *data };
+    fn read(&mut self, sector: usize) -> Option<()> {
+        self.transfer(sector, false)
+    }
+
+    fn write(&mut self, sector: usize) -> Option<()> {
         self.transfer(sector, true)
     }
 }

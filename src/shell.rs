@@ -19,32 +19,48 @@ pub fn run() -> ! {
     }
 }
 
+// One list to search is much smaller than comparing with each name in code.
+// execute and file_command use the positions in it.
+const COMMANDS: &[u8] = b"help echo uptime mem ps run kill shutdown ls cat write rm";
+
 fn execute(line: &[u8]) {
     let (command, args) = split(line);
-    match command {
-        b"" => {}
-        b"help" => print!(HELP),
-        b"echo" => print!(args, "\n"),
-        b"uptime" => print!((trap::now() / trap::TICKS_PER_MS / 1000) as usize, " saniyedir açık\n"),
-        b"mem" => print!(mem::free_kb(), " KB boş\n"),
-        b"ps" => task::list(),
-        b"ls" | b"cat" | b"write" | b"rm" => {
-            if let Err(error) = file_command(command, args) {
-                print!(error.text(), "\n");
-            }
-        }
-        b"run" => start_program(args),
-        b"kill" => {
+    if command.is_empty() {
+        return;
+    }
+    #[cfg(feature = "selftest")]
+    if command == b"crash" {
+        crate::selftest::crash(args);
+    }
+    match COMMANDS.split(|&byte| byte == b' ').position(|name| name == command) {
+        // help
+        Some(0) => print!(HELP),
+        // echo
+        Some(1) => print!(args, "\n"),
+        // uptime
+        Some(2) => print!((trap::now() / trap::TICKS_PER_MS / 1000) as usize, " saniyedir açık\n"),
+        // mem
+        Some(3) => print!(mem::free_kb(), " KB boş\n"),
+        // ps
+        Some(4) => task::list(),
+        // run
+        Some(5) => start_program(args),
+        // kill
+        Some(6) => {
             // Task numbers have one digit, and kill refuses 0, the shell itself.
             let id = if let &[digit @ b'0'..=b'9'] = args { (digit - b'0') as usize } else { 0 };
             if !task::kill(id) {
                 print!("durdurulamaz\n");
             }
         }
-        #[cfg(feature = "selftest")]
-        b"crash" => crate::selftest::crash(args),
-        b"shutdown" => sbi::shutdown(),
-        _ => start_program(line),
+        // shutdown
+        Some(7) => sbi::shutdown(),
+        Some(command) => {
+            if let Err(error) = file_command(command, args) {
+                print!(error.text(), "\n");
+            }
+        }
+        None => start_program(line),
     }
 }
 
@@ -55,25 +71,29 @@ fn split(line: &[u8]) -> (&[u8], &[u8]) {
     (word, rest.trim_ascii())
 }
 
-fn file_command(command: &[u8], args: &[u8]) -> Result<(), Error> {
+fn file_command(command: usize, args: &[u8]) -> Result<(), Error> {
     storage::with(|fs, file| match command {
-        b"ls" => fs.list(|name, size| print!(size, "\t", name, "\n")),
-        b"cat" => {
+        // ls
+        8 => fs.list(|name, size| print!(size, "\t", name, "\n")),
+        // cat
+        9 => {
             let size = fs.read(args, file)?;
             let text = &file[..size];
-            if text.contains(&0) {
+            if text.iter().any(|&byte| byte == 0) {
                 print!("metin değil\n");
             } else {
                 print!(text);
             }
             Ok(())
         }
-        b"write" => {
+        // write
+        10 => {
             let (name, text) = split(args);
             file[..text.len()].copy_from_slice(text);
             file[text.len()] = b'\n';
             fs.write(name, &file[..=text.len()])
         }
+        // rm
         _ => fs.remove(args),
     })
 }

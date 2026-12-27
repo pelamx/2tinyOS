@@ -1,6 +1,6 @@
 //! System calls: number in a7, arguments in a0 to a3, result in a0. Negative results are errors.
 
-use crate::fs::{Error, MAX_SIZE, NAME_SIZE};
+use crate::fs::{Error, NAME_SIZE};
 use crate::trap::Frame;
 use crate::{keyboard, storage, task};
 
@@ -37,8 +37,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                 return task::schedule();
             }
         },
-        READ_FILE => read_file(a0, a1, a2, a3),
-        WRITE_FILE => write_file(a0, a1, a2, a3),
+        number @ (READ_FILE | WRITE_FILE) => file_call(number == WRITE_FILE, a0, a1, a2, a3),
         _ => Err(Error::NotFound),
     };
     finish(frame, result.map_or_else(|error| error.code(), |value| value as isize));
@@ -54,36 +53,23 @@ fn finish(frame: *mut Frame, result: isize) {
     }
 }
 
-fn read_file(name: usize, name_len: usize, buf: usize, buf_len: usize) -> Result<usize, Error> {
-    with_name(name, name_len, |name| {
-        storage::with(|fs, file| {
-            let size = fs.read(name, file)?;
-            if size > buf_len {
-                return Err(Error::TooBig);
-            }
-            task::copy_to_user(buf, &file[..size]).ok_or(Error::BadAddress)?;
-            Ok(size)
-        })
+/// Moves a whole file between the disk and the program's buffer.
+fn file_call(write: bool, name: usize, name_len: usize, buf: usize, len: usize) -> Result<usize, Error> {
+    let mut name_buf = [0; NAME_SIZE];
+    let name_buf = name_buf.get_mut(..name_len).ok_or(Error::BadName)?;
+    task::copy_from_user(name, name_buf).ok_or(Error::BadAddress)?;
+    storage::with(|fs, file| {
+        if write {
+            let data = file.get_mut(..len).ok_or(Error::TooBig)?;
+            task::copy_from_user(buf, data).ok_or(Error::BadAddress)?;
+            fs.write(name_buf, data)?;
+            return Ok(0);
+        }
+        let size = fs.read(name_buf, file)?;
+        if size > len {
+            return Err(Error::TooBig);
+        }
+        task::copy_to_user(buf, &file[..size]).ok_or(Error::BadAddress)?;
+        Ok(size)
     })
-}
-
-fn write_file(name: usize, name_len: usize, data: usize, len: usize) -> Result<usize, Error> {
-    if len > MAX_SIZE {
-        return Err(Error::TooBig);
-    }
-    with_name(name, name_len, |name| {
-        storage::with(|fs, file| {
-            task::copy_from_user(data, &mut file[..len]).ok_or(Error::BadAddress)?;
-            fs.write(name, &file[..len])?;
-            Ok(0)
-        })
-    })
-}
-
-/// Copies a file name out of the program's memory.
-fn with_name<R>(start: usize, len: usize, f: impl FnOnce(&[u8]) -> Result<R, Error>) -> Result<R, Error> {
-    let mut name = [0; NAME_SIZE];
-    let name = name.get_mut(..len).ok_or(Error::BadName)?;
-    task::copy_from_user(start, name).ok_or(Error::BadAddress)?;
-    f(name)
 }

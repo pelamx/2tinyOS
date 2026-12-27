@@ -14,16 +14,19 @@ const MAX_FILES: usize = 64;
 const FILE_SECTORS: usize = 128;
 const FILES_START: usize = 1 + MAX_FILES / ENTRIES_PER_SECTOR;
 
-// A directory entry is a zero-padded name and a little-endian size. An empty name marks a free entry.
+// A directory entry is a zero-padded name, a 4-byte little-endian size and 4 zero bytes. An empty name marks a free entry.
 const ENTRY_SIZE: usize = 64;
 pub const NAME_SIZE: usize = 56;
 const ENTRIES_PER_SECTOR: usize = SECTOR_SIZE / ENTRY_SIZE;
 type Entry = [u8; ENTRY_SIZE];
 
-/// None means the device reported an error.
+/// A disk with a buffer for one sector. None means the device reported an error.
 pub trait Disk {
-    fn read(&mut self, sector: usize, data: &mut Sector) -> Option<()>;
-    fn write(&mut self, sector: usize, data: &Sector) -> Option<()>;
+    fn buffer(&mut self) -> &mut Sector;
+    /// Fills the buffer from the disk.
+    fn read(&mut self, sector: usize) -> Option<()>;
+    /// Stores the buffer on the disk.
+    fn write(&mut self, sector: usize) -> Option<()>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,16 +67,13 @@ impl Error {
 
 pub struct Fs<D> {
     disk: D,
-    /// The sector being worked on.
-    sector: Sector,
 }
 
 impl<D: Disk> Fs<D> {
     /// None means the disk does not hold this file system.
-    pub fn mount(disk: D) -> Option<Fs<D>> {
-        let mut fs = Fs { disk, sector: [0; SECTOR_SIZE] };
-        fs.disk.read(0, &mut fs.sector)?;
-        fs.sector.starts_with(MAGIC).then_some(fs)
+    pub fn mount(mut disk: D) -> Option<Fs<D>> {
+        disk.read(0)?;
+        disk.buffer().starts_with(MAGIC).then_some(Fs { disk })
     }
 
     /// Calls `f` with every file's name and size.
@@ -93,8 +93,8 @@ impl<D: Disk> Fs<D> {
         let size = size(self.entry(id)?);
         let data = buf.get_mut(..size).ok_or(Error::Disk)?;
         for (i, chunk) in data.chunks_mut(SECTOR_SIZE).enumerate() {
-            self.disk.read(first_sector(id) + i, &mut self.sector).ok_or(Error::Disk)?;
-            chunk.copy_from_slice(&self.sector[..chunk.len()]);
+            self.disk.read(first_sector(id) + i).ok_or(Error::Disk)?;
+            chunk.copy_from_slice(&self.disk.buffer()[..chunk.len()]);
         }
         Ok(size)
     }
@@ -113,9 +113,10 @@ impl<D: Disk> Fs<D> {
             found => found?,
         };
         for (i, chunk) in data.chunks(SECTOR_SIZE).enumerate() {
-            self.sector.fill(0);
-            self.sector[..chunk.len()].copy_from_slice(chunk);
-            self.disk.write(first_sector(id) + i, &self.sector).ok_or(Error::Disk)?;
+            let buffer = self.disk.buffer();
+            buffer.fill(0);
+            buffer[..chunk.len()].copy_from_slice(chunk);
+            self.disk.write(first_sector(id) + i).ok_or(Error::Disk)?;
         }
         // The entry goes last, so a new file appears only once its data is on the disk.
         self.set_entry(id, file, data.len())
@@ -145,16 +146,16 @@ impl<D: Disk> Fs<D> {
 
     /// Loads the entry's sector and returns the entry inside it.
     fn entry(&mut self, id: usize) -> Result<&mut Entry, Error> {
-        self.disk.read(1 + id / ENTRIES_PER_SECTOR, &mut self.sector).ok_or(Error::Disk)?;
-        Ok(&mut self.sector.as_chunks_mut().0[id % ENTRIES_PER_SECTOR])
+        self.disk.read(1 + id / ENTRIES_PER_SECTOR).ok_or(Error::Disk)?;
+        Ok(&mut self.disk.buffer().as_chunks_mut().0[id % ENTRIES_PER_SECTOR])
     }
 
     fn set_entry(&mut self, id: usize, file: &[u8], size: usize) -> Result<(), Error> {
         let entry = self.entry(id)?;
         entry.fill(0);
         entry[..file.len()].copy_from_slice(file);
-        entry[NAME_SIZE..].copy_from_slice(&(size as u64).to_le_bytes());
-        self.disk.write(1 + id / ENTRIES_PER_SECTOR, &self.sector).ok_or(Error::Disk)
+        entry[NAME_SIZE..][..4].copy_from_slice(&(size as u32).to_le_bytes());
+        self.disk.write(1 + id / ENTRIES_PER_SECTOR).ok_or(Error::Disk)
     }
 }
 
@@ -167,5 +168,6 @@ fn name(entry: &Entry) -> &[u8] {
 }
 
 fn size(entry: &Entry) -> usize {
-    u64::from_le_bytes(*entry.last_chunk().unwrap()) as usize
+    let size = [entry[NAME_SIZE], entry[NAME_SIZE + 1], entry[NAME_SIZE + 2], entry[NAME_SIZE + 3]];
+    u32::from_le_bytes(size) as usize
 }

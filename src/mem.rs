@@ -30,14 +30,12 @@ pub struct Page([u64; 512]);
 /// Free pages form a linked list: each one's first word points to the next.
 // shortcut: no lock, because there is one core and kernel code is not interrupted
 static FREE: AtomicPtr<Page> = AtomicPtr::new(ptr::null_mut());
-static FREE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// Returns a zeroed page, or None when memory is full.
 pub fn alloc() -> Option<&'static mut Page> {
     // SAFETY: pages on the free list are valid RAM that nobody else references.
     let page = unsafe { FREE.load(Relaxed).as_mut()? };
     FREE.store(page.0[0] as *mut Page, Relaxed);
-    FREE_COUNT.fetch_sub(1, Relaxed);
     page.0.fill(0);
     Some(page)
 }
@@ -45,11 +43,17 @@ pub fn alloc() -> Option<&'static mut Page> {
 pub fn free(page: &'static mut Page) {
     page.0[0] = FREE.load(Relaxed) as u64;
     FREE.store(page, Relaxed);
-    FREE_COUNT.fetch_add(1, Relaxed);
 }
 
 pub fn free_kb() -> usize {
-    FREE_COUNT.load(Relaxed) * PAGE_SIZE / 1024
+    let mut page: *const Page = FREE.load(Relaxed);
+    let mut kb = 0;
+    while !page.is_null() {
+        kb += PAGE_SIZE / 1024;
+        // SAFETY: free pages are valid RAM, and their first word is the next one's address.
+        page = unsafe { (*page).0[0] as *const Page };
+    }
+    kb
 }
 
 // Page table entry flags. A and D are preset because some CPUs fault instead of setting them.
@@ -212,13 +216,17 @@ pub fn init() {
 
     let root = alloc().unwrap();
     // Virtual addresses equal physical ones. The stack guard page and everything else stay unmapped.
-    for (start, end, flags) in [
-        (&raw const __text_start, &raw const __rodata_start, R | X),
-        (&raw const __rodata_start, &raw const __data_start, R),
-        (&raw const __data_start, &raw const __stack_guard, R | W),
-        (&raw const __stack_bottom, RAM_END as *const u8, R | W),
-    ] {
-        for addr in (start.addr()..end.addr()).step_by(PAGE_SIZE) {
+    let rodata = (&raw const __rodata_start).addr();
+    let data = (&raw const __data_start).addr();
+    for addr in ((&raw const __text_start).addr()..RAM_END).step_by(PAGE_SIZE) {
+        let flags = if addr < rodata {
+            R | X
+        } else if addr < data {
+            R
+        } else {
+            R | W
+        };
+        if !is_stack_guard(addr) {
             map(root, addr, addr, flags).unwrap();
         }
     }

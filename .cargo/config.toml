@@ -4,4 +4,8 @@ target = "riscv64gc-unknown-none-elf"
 [target.riscv64gc-unknown-none-elf]
 runner = "./qemu.sh"
 # Only for size; found by trying values.
-rustflags = ["-Cllvm-args=-inline-threshold=25", "-Cllvm-args=-tail-merge-size=1"]
+rustflags = [
+    "-Cllvm-args=-inline-threshold=20",
+    "-Cllvm-args=-tail-merge-size=1",
+    "-Cllvm-args=-min-jump-table-entries=100",
+]
