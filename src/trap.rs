@@ -87,9 +87,9 @@ global_asm!(
     "    .endr",
     "    ld sp, 2*8(sp)",
     "    sret",
-    // The firmware starts the other cores here, with the page for their trap stack in a1.
+    // The firmware starts the other cores here, with the two pages for their trap stack in a1.
     "hart_entry:",
-    "    lui sp, 1",
+    "    lui sp, 2",
     "    add sp, sp, a1",
     "    call hart_main",
     "    j leave_trap",
@@ -109,10 +109,11 @@ pub fn init() {
     init_core(console);
     for id in 0.. {
         // shortcut: assumes cores are numbered without gaps, as on QEMU; read the device tree otherwise
-        let Some(stack) = mem::alloc() else { break };
+        let Some([stack, top]) = mem::alloc_stack() else { break };
         let error = sbi::start_core(id, hart_entry as *const () as usize, ptr::from_mut(stack).addr());
         if error != 0 {
             mem::free(stack);
+            mem::free(top);
             if error != sbi::ALREADY_STARTED {
                 break;
             }

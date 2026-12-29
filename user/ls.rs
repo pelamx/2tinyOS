@@ -1,7 +1,8 @@
-//! Lists files: ls [-lahrRS1dF] [NAME...]. Folders end with a slash.
+//! Lists files: ls [-lahrRSt1dF] [NAME...]. Folders end with a slash.
 #![no_std]
 #![no_main]
 
+mod calendar;
 mod sys;
 
 use core::fmt::Write;
@@ -12,9 +13,9 @@ use sys::{Entry, Options, Out};
 fn main(args: &str) {
     let mut options = Options::new(
         args,
-        "lahrRS1dFA",
+        "lahrRSt1dFA",
         0,
-        "ls [-l boyutla] [-a gizliler de] [-h okunaklı boyut] [-S boyuta göre] [-r ters] [-R alt klasörler] [-d] [ad...]",
+        "ls [-l boyut ve tarihle] [-a gizliler de] [-h okunaklı boyut] [-S boyuta göre] [-t yeniler önce] [-r ters] [-R alt klasörler] [-d] [ad...]",
     );
     if options.names.is_empty() {
         options.names.push(".".into());
@@ -28,11 +29,9 @@ fn main(args: &str) {
         if is_folder && !options.has('d') {
             folders.push(name.as_str());
         } else if is_folder {
-            files.push(Entry { name: name.clone(), size: 0 });
+            files.extend(sys::entry(name).map(|entry| Entry { name: name.clone(), ..entry }));
         } else {
-            let (folder, last) = sys::split_path(name);
-            let entry = sys::list(folder).ok().and_then(|list| list.into_iter().find(|entry| entry.name == last));
-            match entry {
+            match sys::entry(name) {
                 Some(entry) => files.push(Entry { name: name.clone(), ..entry }),
                 None => sys::complain(name, sys::fs::Error::NotFound),
             }
@@ -66,7 +65,7 @@ fn main(args: &str) {
                 let name = entry.name.strip_prefix(part)?;
                 let is_direct = !name.is_empty() && !name.trim_end_matches('/').contains('/');
                 let is_shown = options.has('a') || options.has('A') || !name.starts_with('.');
-                (is_direct && is_shown).then(|| Entry { name: name.into(), size: entry.size })
+                (is_direct && is_shown).then(|| Entry { name: name.into(), ..*entry })
             });
             show(inside.collect(), &options, &mut out);
         }
@@ -77,13 +76,17 @@ fn show(mut entries: Vec<Entry>, options: &Options, out: &mut Out) {
     if options.has('S') {
         entries.sort_by_key(|entry| core::cmp::Reverse(entry.size));
     }
+    if options.has('t') {
+        entries.sort_by_key(|entry| core::cmp::Reverse(entry.time));
+    }
     if options.has('r') {
         entries.reverse();
     }
-    for Entry { name, size } in entries {
+    for Entry { name, size, time } in entries {
         if options.has('l') {
             let size: String = if options.has('h') { sys::human(size) } else { sys::alloc::format!("{size}") };
             let _ = write!(out, "{size}\t");
+            calendar::show("%F %H:%M\t", time as i64, out);
         }
         out.line(name.as_bytes());
     }

@@ -1,4 +1,4 @@
-//! Finds files in folders: find [FOLDER...] [-name PATTERN] [-iname PATTERN] [-type f|d] [-maxdepth N] [-size [+-]N[ckM]]
+//! Finds files in folders: find [FOLDER...] [-name PATTERN] [-iname PATTERN] [-type f|d] [-maxdepth N] [-size [+-]N[ckM]] [-mtime [+-]DAYS] [-newer FILE]
 #![no_std]
 #![no_main]
 
@@ -11,7 +11,7 @@ use sys::alloc::string::String;
 use sys::alloc::vec::Vec;
 use sys::{Entry, Out};
 
-const USAGE: &str = "find [klasör...] [-name <desen>] [-iname <desen>] [-type f|d] [-maxdepth <n>] [-size [+-]<n>[ckM]]";
+const USAGE: &str = "find [klasör...] [-name <desen>] [-iname <desen>] [-type f|d] [-maxdepth <n>] [-size [+-]<n>[ckM]] [-mtime [+-]<gün>] [-newer <dosya>]";
 
 fn main(args: &str) {
     if run(args).is_none() {
@@ -24,6 +24,8 @@ fn run(args: &str) -> Option<()> {
     let mut folders = Vec::new();
     let mut patterns = Vec::new();
     let (mut kind, mut depth, mut sizes) = (None, usize::MAX, 0..=usize::MAX);
+    let (mut days, mut newer) = (0..=usize::MAX, None);
+    let now = sys::time().unwrap_or(0);
     let mut words = sys::words(args).into_iter();
     while let Some(word) = words.next() {
         match word.as_str() {
@@ -41,11 +43,19 @@ fn run(args: &str) -> Option<()> {
                     _ => return None,
                 };
                 let number = number.parse::<usize>().ok()?.checked_mul(unit)?;
-                sizes = match size.as_bytes()[0] {
-                    b'+' => number.checked_add(1)?..=usize::MAX,
-                    b'-' => 0..=number.checked_sub(1)?,
-                    _ => number..=number,
+                sizes = range(&size, number)?;
+            }
+            "-mtime" => {
+                let word = words.next()?;
+                days = range(&word, word.trim_start_matches(['+', '-']).parse().ok()?)?;
+            }
+            "-newer" => {
+                let name = words.next()?;
+                let Some(entry) = sys::entry(&name) else {
+                    sys::complain(&name, sys::fs::Error::NotFound);
+                    return Some(());
                 };
+                newer = Some(entry.time);
             }
             option if option.starts_with('-') => return None,
             _ => folders.push(word),
@@ -56,18 +66,16 @@ fn run(args: &str) -> Option<()> {
     }
     let mut out = Out::default();
     for folder in folders {
-        let is_folder = sys::is_folder(&folder);
-        let mut entries = Vec::new();
+        let Some(entry) = sys::entry(&folder) else {
+            sys::complain(&folder, sys::fs::Error::NotFound);
+            continue;
+        };
+        let is_folder = entry.name.ends_with('/');
+        let mut entries = Vec::from([Entry { name: if is_folder { "/".into() } else { String::new() }, ..entry }]);
         if is_folder {
-            entries = sys::list(&folder).unwrap_or_default();
-            entries.insert(0, Entry { name: "/".into(), size: 0 });
-        } else {
-            match sys::try_load(&folder) {
-                Some(data) => entries.push(Entry { name: String::new(), size: data.len() }),
-                None => continue,
-            }
+            entries.extend(sys::list(&folder).unwrap_or_default());
         }
-        for Entry { name, size } in entries {
+        for Entry { name, size, time } in entries {
             let is_dir = name.ends_with('/');
             let name = name.trim_end_matches('/');
             let path = if name.is_empty() { folder.clone() } else { sys::join(&folder, name) };
@@ -76,6 +84,8 @@ fn run(args: &str) -> Option<()> {
             if own_depth <= depth
                 && kind.is_none_or(|kind| kind == is_dir)
                 && sizes.contains(&size)
+                && days.contains(&(now.saturating_sub(time) / 86_400))
+                && newer.is_none_or(|newer| time > newer)
                 && patterns.iter_mut().all(|pattern| pattern.find(last.as_bytes(), 0).is_some())
             {
                 out.line(path.as_bytes());
@@ -83,6 +93,15 @@ fn run(args: &str) -> Option<()> {
         }
     }
     Some(())
+}
+
+/// The numbers that +N, -N or N mean.
+fn range(word: &str, number: usize) -> Option<core::ops::RangeInclusive<usize>> {
+    Some(match word.as_bytes().first()? {
+        b'+' => number.checked_add(1)?..=usize::MAX,
+        b'-' => 0..=number.checked_sub(1)?,
+        _ => number..=number,
+    })
 }
 
 /// Turns a pattern with * ? and [] into a regular expression.

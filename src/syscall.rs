@@ -39,6 +39,7 @@ const GET_FOLDER: usize = 27;
 const TASKS: usize = 28;
 const MEMORY: usize = 29;
 const SHUTDOWN: usize = 30;
+const SET_TIME: usize = 31;
 
 /// Returns the registers to continue with.
 pub fn handle(frame: *mut Frame) -> *mut Frame {
@@ -153,7 +154,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                 return task::schedule();
             }
         },
-        number @ (READ_FILE | WRITE_FILE | LIST..=RENAME | FILL | SAVE) => file_call(number, a0, a1, a2, a3),
+        number @ (READ_FILE | WRITE_FILE | LIST..=RENAME | FILL | SAVE | SET_TIME) => file_call(number, a0, a1, a2, a3),
         number @ (SEND_FRAME | RECEIVE_FRAME | NET_ADDRESS) => net_call(number, a0, a1),
         TIME => Ok(mem::clock()),
         // Returns how many bytes it wrote, which can be fewer than asked for.
@@ -237,7 +238,7 @@ fn check_unused(name: &Name) -> Result<(), Error> {
 }
 
 /// What a listing takes for each file: the name, padded with zeros, and the size.
-const LIST_ENTRY: usize = NAME_SIZE + 8;
+const LIST_ENTRY: usize = NAME_SIZE + 16;
 
 /// Files move as a whole between the disk and the program's buffer.
 fn file_call(number: usize, name: usize, name_len: usize, buf: usize, len: usize) -> Result<usize, Error> {
@@ -246,15 +247,16 @@ fn file_call(number: usize, name: usize, name_len: usize, buf: usize, len: usize
         match number {
             WRITE_FILE => {
                 let copy = |offset, data: &mut [u8]| task::copy_from_user(buf.checked_add(offset)?, data);
-                return fs.write(name, len, copy).map(|()| 0);
+                return fs.write(name, len, mem::clock(), copy).map(|()| 0);
             }
             LIST => {
                 let mut done = 0;
                 let mut result = Ok(());
-                fs.list(name, |name, size| {
+                fs.list(name, |name, file| {
                     let mut entry = [0; LIST_ENTRY];
                     entry[..name.len()].copy_from_slice(name);
-                    entry[NAME_SIZE..].copy_from_slice(&size.to_le_bytes());
+                    entry[NAME_SIZE..][..8].copy_from_slice(&file.size.to_le_bytes());
+                    entry[NAME_SIZE + 8..].copy_from_slice(&file.time.to_le_bytes());
                     if done + LIST_ENTRY > len {
                         result = Err(Error::TooBig);
                     } else if buf.checked_add(done).and_then(|to| task::copy_to_user(to, &entry)).is_none() {
@@ -282,9 +284,10 @@ fn file_call(number: usize, name: usize, name_len: usize, buf: usize, len: usize
                 let pipe = pipe(buf).ok_or(Error::BadAddress)?;
                 let len = pipe.len;
                 let take = |_, data: &mut [u8]| data.iter_mut().try_for_each(|byte| pipe.take().map(|next| *byte = next));
-                return fs.write(name, len, take).map(|()| 0);
+                return fs.write(name, len, mem::clock(), take).map(|()| 0);
             }
-            MAKE_FOLDER => return fs.make_folder(name).map(|()| 0),
+            SET_TIME => return fs.set_time(name, buf).map(|()| 0),
+            MAKE_FOLDER => return fs.make_folder(name, mem::clock()).map(|()| 0),
             // buf says what to remove: 0 a file, 1 an empty folder, 2 a folder with everything in it.
             REMOVE => {
                 if buf == 0 {

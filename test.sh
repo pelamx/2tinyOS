@@ -12,6 +12,9 @@ export CORES=4 MEMORY=8M
 rm -f "$DISK"
 ./disk.sh "$DISK" || exit 1
 
+# The file system, with crashes at every write.
+rustc --edition=2024 -O -o target/fstest tools/fstest.rs && target/fstest || exit 1
+
 fail() { printf '%s\nFAIL: %s\n' "$out" "$1"; exit 1; }
 # The shell itself may keep a little for its history and variables.
 no_leak() {
@@ -28,7 +31,8 @@ boot() {
             $SIG{ALRM} = sub { kill 9, $pid; exit 124 }; alarm 30;
             waitpid $pid, 0; exit($? ? 1 : 0)' ./qemu.sh "$image" 2>&1)
     status=$?
-    out=$(printf '%s\n' "$out" | tr -d '\r')
+    # Without the dates of ls -l, which are different every time.
+    out=$(printf '%s\n' "$out" | tr -d '\r' | sed -E 's/	[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}	/	/')
     [ $status -eq 0 ] || fail "QEMU exit code $status"
 }
 
@@ -662,6 +666,15 @@ expect '130'
 [ "$(printf '%s\n' "$out" | grep -cx 'durduruldu')" -eq 4 ] || fail 'Ctrl-C'
 printf '%s\n' "$out" | grep -qx 'görünmez' && fail 'commands after Ctrl-C'
 
+# Dates. The clock counts seconds, so there is a pause between the files.
+boot 'mkdir z\rcd z\recho 1 > a\rsleep 1.1\recho 2 > b\rmkdir c\rls -t | head -n 2 | sort | paste -s -d, -\rfind . -newer a -type f\rfind /bin/ls -mtime 0\rfind a -mtime +0\rsleep 1.1\rtouch a\rls -t | head -n 1\rls -l a | cut -f 2\rstat b\rcd ..\r' 'rm -r z\rshutdown\r'
+expect 'b,c/'
+expect './b'
+expect '/bin/ls'
+expect 'a'
+expect "$(date +%F) [0-9]{2}:[0-9]{2}"
+expect '  son değişiklik: [0-9]+ .* [0-9]{2}:[0-9]{2}:[0-9]{2}'
+
 # Arrow keys bring back earlier commands and move in the line.
 up='\033[A' down='\033[B' right='\033[C' left='\033[D'
 boot "echo bir\recho iki\r$up$up\r$up$up$up$up$up$up$down\177\177ki üç\r" \
@@ -812,7 +825,7 @@ expect 'merhaba, ben bir kullanıcı programıyım'
 printf '%s\n' "$out" | grep -qE '^[0-9]+.(hello|sort)$' && fail 'programs in the root'
 
 # Disks in the older formats must keep their files.
-for version in 1 2; do
+for version in 1 2 3; do
     old=target/old.img
     rm -f "$old"*
     python3 - "$old" $version <<'END'
@@ -822,16 +835,23 @@ if sys.argv[2] == '1':
     disk = b'PELOS FS 1'.ljust(512, b'\0') + bytes(64) + b'a.txt'.ljust(56, b'\0') + struct.pack('<Q', len(data))
     disk = disk.ljust((9 + 128) * 512, b'\0') + data
     disk = disk.ljust((9 + 64 * 128) * 512, b'\0')
-else:
+elif sys.argv[2] == '2':
     disk = b'PELOS FS 2'.ljust(16, b'\0') + struct.pack('<QQ', 1, 512)
     disk = disk.ljust(512, b'\0') + bytes(128) + b'a.txt'.ljust(112, b'\0') + struct.pack('<QQ', 2, len(data))
     disk = disk.ljust(1024, b'\0') + data
+else:
+    disk = (b'PELOS FS 3'.ljust(16, b'\0') + struct.pack('<QQ', 1, 4096)).ljust(4096, b'\0')
+    # A file may stand before its folder in the list.
+    for name, start, size in (b'k/a.txt', 2, len(data)), (b'k/', 0, 0), (b'a.txt', 2, len(data)):
+        disk += name.ljust(112, b'\0') + struct.pack('<QQ', start, size)
+    disk = disk.ljust(8192, b'\0') + data
 open(sys.argv[1], 'wb').write(disk)
 END
-    target/mkdisk "$old" target/user/cat target/user/sh target/user/shutdown || exit 1
+    target/mkdisk "$old" target/user/cat target/user/sh target/user/shutdown target/user/wc || exit 1
     [ -f "$old.v$version" ] || fail 'backup of the old disk'
     DISK=$old
-    boot 'cat a.txt\rshutdown\r'
+    boot 'cat a.txt\rcat k/a.txt | wc -l\rshutdown\r'
+    [ $version = 3 ] && expect '100'
     [ "$(printf '%s\n' "$out" | grep -cE '(> )?eski veri$')" -eq 100 ] || fail "disk version $version"
 done
 DISK=target/test.img

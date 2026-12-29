@@ -1,6 +1,6 @@
 # 2tinyOS
 
-Rust ile sıfırdan yazılmış, çok küçük bir RISC-V işletim sistemi. Açılış dosyası **9.964 bayt**
+Rust ile sıfırdan yazılmış, çok küçük bir RISC-V işletim sistemi. Açılış dosyası **11.534 bayt**
 (Rust 1.101 ile) ve dış kütüphane kullanmıyor. QEMU'da çalışır; gerçek donanımda denenmedi.
 
 Bu boyutun içinde şunlar var:
@@ -24,7 +24,7 @@ brew install qemu rustup
 
 İlk çalıştırma, gereken Rust sürümünü ve şifreleme kütüphanelerini indirebilir ve `disk.img` adlı diski oluşturur. Dosyaların bu
 diskte kalır; silersen onlar da gider. Aynı diskle iki kopya birden çalıştırma, disk bozulabilir.
-Eski biçimdeki bir disk kendiliğinden yenisine taşınır; eskisi `disk.img.v1` ya da `disk.img.v2` adıyla kalır.
+Eski biçimdeki bir disk kendiliğinden yenisine taşınır; eskisi `disk.img.v3` gibi bir adla yedek olarak kalır.
 
 Sistem, bulduğu bütün RAM'i, işlemci çekirdeklerini ve diski kullanır. Varsayılan 1 GB RAM, bilgisayarın
 bütün çekirdekleri ve 1 GB disktir (disk dosyası yalnızca yazılan kadar yer kaplar):
@@ -77,10 +77,10 @@ Olmayanlar: `( )` alt kabuğu, `<<`, `2>` (hata yazıları hep ekrana gider), `s
 |---|---|
 | `sh`, `xargs` | `sh betik [parametre...]`, `sh -c "komutlar"`, `ls \| xargs -n 1 wc` |
 | `ps`, `kill`, `mem`, `uptime`, `shutdown` | Görevleri listeler, `kill <no>` birini durdurur, boş bellek, açık kalma süresi, kapatma |
-| `ls` | `-l -a -h -S -r -R -d`; tarih, sahip ve izin yok, çünkü dosya sistemi bunları tutmaz |
+| `ls` | `-l -a -h -S -t -r -R -d`; `-l` boyut ve tarih gösterir, sahip ve izin henüz yok |
 | `cp`, `mv`, `rm` | `cp -r -n -v`, `mv -n -v`, `rm -r -f -i -v`; `rm -r` içindekileri sormadan siler |
-| `mkdir`, `rmdir`, `touch` | `mkdir -p -v`, `rmdir -v`, `touch -c` |
-| `find`, `du` | `find <klasör> -name "*.txt" -iname -type f -maxdepth -size +10k`, `du -s -a -h` |
+| `mkdir`, `rmdir`, `touch` | `mkdir -p -v`, `rmdir -v`, `touch -c`; `touch` var olan dosyanın tarihini şimdiye alır |
+| `find`, `du` | `find <klasör> -name "*.txt" -iname -type f -maxdepth -size +10k -mtime -7 -newer`, `du -s -a -h` |
 | `echo`, `tee`, `yes` | `echo -n -e`, `tee -a` |
 | `cat`, `less`, `head`, `tail` | `cat -n -b -s -E`, `less -N`, `head -n -c -q`, `tail -n -n +3 -c -q` |
 | `grep` | `-i -v -n -c -w -x -o -l -L -r -h -H -E -F -m -A -B -C -e -q` |
@@ -145,8 +145,9 @@ Başka bir kaynak için `mkdir /apt`, sonra `write /apt/source https://adres/kla
 | `user/sh.rs`, `user/parser/`, `user/editor/` | Kabuk: komutları çalıştırma, dilini okuma, satır düzenleme |
 | `web/` | `web` ve `apt`: TCP/IP, https ve paketler. Kütüphane kullanan tek yer burası (rustls, RustCrypto) |
 | `packages/`, `packages.sh` | `apt` ile kurulan programlar ve listeleri |
-| `boot/`, `tools/squash.rs`, `build-img.sh` | Çekirdeği (yaklaşık 18 KB) sıkıştırıp kendi kendini açan dosyaya çevirir |
+| `boot/`, `tools/squash.rs`, `build-img.sh` | Çekirdeği (yaklaşık 22 KB) sıkıştırıp kendi kendini açan dosyaya çevirir |
 | `tools/mkdisk.rs` | Programları disk dosyasına koyan araç (Mac'te çalışır) |
+| `tools/fstest.rs` | Dosya sistemini her yazmada "elektriği keserek" deneyen test (Mac'te çalışır) |
 
 ## Test
 
@@ -161,8 +162,10 @@ dosyasına dokunmaz.
 
 - Dosya sayısını ve boyutunu disk, görev sayısını ve program boyutunu bellek sınırlar. Bir görev en az
   yaklaşık 36 KB kaplar.
-- Dosya adı, klasörleriyle birlikte en fazla 112 bayt, komut satırı 4 KB. Bir dosya diskte tek parça durur, bu yüzden
-  aralıksız o kadar boş yer gerekir.
+- Dosya adı, klasörleriyle birlikte en fazla 112 bayt, komut satırı 4 KB. Bir dosya diskte en fazla
+  14 parçaya bölünebilir.
+- Sistem ya da bilgisayar bir yazmanın ortasında kapanırsa dosyalar o işlemden önceki ya da sonraki halindedir, yarım kalmaz.
+  Bir klasörün tarihi, içi değişince değişmez.
 - Çekirdeğin kendisi tek kilit kullanır: programlar aynı anda çalışır, ama sistem çağrıları sırayla yapılır.
 - Kabuğun kendi yaptığı bir bölüm (örneğin bir döngü) bir borunun solundaysa, sağındaki ancak o bitince başlar.
 - `head` dışındaki araçlar borudan gelen her şeyi okuyup sonra çalışır, bu yüzden veri belleğe sığmalıdır.

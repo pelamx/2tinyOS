@@ -45,6 +45,7 @@ const GET_FOLDER: usize = 27;
 const TASKS: usize = 28;
 const MEMORY: usize = 29;
 const SHUTDOWN: usize = 30;
+const SET_TIME: usize = 31;
 
 fn syscall(number: usize, args: [usize; 4]) -> Result<usize, Error> {
     let ret: isize;
@@ -314,17 +315,20 @@ pub fn lines(data: &[u8]) -> impl DoubleEndedIterator<Item = &[u8]> {
 pub struct Entry {
     pub name: String,
     pub size: usize,
+    /// When it last changed, in the same form as time(). For a folder, when it was made.
+    pub time: usize,
 }
 
 /// Everything in a folder and the folders inside it, sorted by name.
 pub fn list(folder: &str) -> Result<Vec<Entry>, Error> {
-    const SIZE: usize = fs::NAME_SIZE + 8;
+    const SIZE: usize = fs::NAME_SIZE + 16;
+    let number = |bytes: &[u8]| bytes.try_into().map_or(0, usize::from_le_bytes);
     let data = read_growing(|buf| {
         syscall(LIST, [folder.as_ptr().addr(), folder.len(), buf.as_mut_ptr().addr(), buf.len()])
     })?;
     let entries = data.chunks_exact(SIZE).map(|entry| {
-        let (name, size) = entry.split_at(fs::NAME_SIZE);
-        Entry { name: padded(name), size: size.try_into().map_or(0, usize::from_le_bytes) }
+        let (name, rest) = entry.split_at(fs::NAME_SIZE);
+        Entry { name: padded(name), size: number(&rest[..8]), time: number(&rest[8..]) }
     });
     let mut entries: Vec<Entry> = entries.collect();
     entries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -591,6 +595,28 @@ pub fn write_file(name: &str, data: &[u8]) -> Result<(), Error> {
 /// The date and time in seconds since 1970, in the time zone of the computer QEMU runs on.
 pub fn time() -> Option<usize> {
     syscall(TIME, [0; 4]).ok()
+}
+
+/// Changes when a file or folder was last changed.
+pub fn set_time(name: &str, time: usize) -> Result<(), Error> {
+    syscall(SET_TIME, [name.as_ptr().addr(), name.len(), time, 0]).map(|_| ())
+}
+
+/// What the list says about a file or folder.
+pub fn entry(name: &str) -> Option<Entry> {
+    // The folder's own list does not have the folder, so look in the one around it.
+    let path = if name.starts_with('/') { name.into() } else { join(&folder(), name) };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => drop(parts.pop()),
+            _ => parts.push(part),
+        }
+    }
+    let Some(last) = parts.pop() else { return Some(Entry { name: "/".into(), size: 0, time: 0 }) };
+    let folder = alloc::format!("/{}", parts.join("/"));
+    list(&folder).ok()?.into_iter().find(|entry| entry.name.trim_end_matches('/') == last)
 }
 
 /// How long the system has been running.
