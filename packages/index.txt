@@ -1,0 +1,2 @@
+2048 6040 80db1a54e7e3f77038b3aad935bace6fe6d45bf3b7c476d7d3c022d5aae846c2 2048 oyunu: ok tuşlarıyla aynı sayıları birleştir
+life 7056 1453cb8006170081140bd33d5d0f7d5f7f8e99d4d33ae78786ad7e6917717f4c Yaşam Oyunu: hücreler doğar ve ölür, Ctrl-C ile durur

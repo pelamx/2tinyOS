@@ -4,7 +4,7 @@ use core::ptr;
 
 use crate::fs::{BLOCK_SIZE, Block};
 use crate::mem::{self, PAGE_SIZE};
-use crate::virtio::{self, DEVICE_WRITES, Descriptor, Device, NEXT, Queue};
+use crate::virtio::{self, DEVICE_WRITES, Descriptor, Device, NEXT, QUEUE_LEN, Queue};
 
 const KIND: u32 = 2;
 /// The device counts in sectors of 512 bytes.
@@ -44,7 +44,7 @@ impl Disk {
             // transfer sets the data's flags.
             (*shared).queue.descriptors[1] = Descriptor { addr: data.addr(), len: BLOCK_SIZE as u32, flags: 0, next: 2 };
             (*shared).queue.descriptors[2] = Descriptor { addr: status, len: 1, flags: DEVICE_WRITES, next: 0 };
-            device.add_queue(0, shared.cast())?;
+            device.add_queue(0, shared.cast(), QUEUE_LEN)?;
         }
         device.start();
         Some(Disk { device, shared, data, requests: 0 })

@@ -31,6 +31,7 @@ const TIME: usize = 13;
 const DISK_SIZE: usize = 14;
 const READ_INPUT: usize = 15;
 const PIPES: usize = 16;
+const RANDOM: usize = 17;
 
 fn syscall(number: usize, args: [usize; 4]) -> Result<usize, Error> {
     let ret: isize;
@@ -465,6 +466,15 @@ pub fn time() -> Option<usize> {
 /// The size of the disk in bytes.
 pub fn disk_size() -> Result<usize, Error> {
     syscall(DISK_SIZE, [0; 4])
+}
+
+/// Fills `buf` with random numbers that nobody can guess.
+pub fn random(mut buf: &mut [u8]) -> Result<(), Error> {
+    while !buf.is_empty() {
+        let done = syscall(RANDOM, [buf.as_mut_ptr().addr(), buf.len(), 0, 0])?;
+        buf = &mut buf[done..];
+    }
+    Ok(())
 }
 
 /// The network card's hardware address.

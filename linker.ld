@@ -3,7 +3,7 @@ ENTRY(_start)
 SECTIONS
 {
     /* OpenSBI jumps to boot/stub.rs at 0x80200000, which unpacks the kernel to here. */
-    . = 0x80203000;
+    . = 0x80204000;
 
     /* Each part starts on its own page, because each gets different permissions (mem.rs). */
     __text_start = .;

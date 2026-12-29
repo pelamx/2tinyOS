@@ -11,12 +11,18 @@ const CTRL_C: u8 = 3;
 const PIPE_SIZE: usize = 64 << 10;
 const LOAD_FAILED: &str = "yüklenemedi: dosya bozuk ya da bellek dolu\n";
 
+static mut HISTORY: History = History { bytes: [0; mem::PAGE_SIZE], len: 0 };
+
 pub fn run() -> ! {
     let mut buf = [0; mem::PAGE_SIZE];
     let mut folder = Name::ROOT;
+    // SAFETY: the shell alone uses it, and run is called once.
+    let history = unsafe { &mut *&raw mut HISTORY };
     loop {
         print!(folder.file(), "> ");
-        execute(read_line(&mut buf).trim_ascii(), &mut folder);
+        let line = read_line(&mut buf, history).trim_ascii();
+        history.add(line);
+        execute(line, &mut folder);
     }
 }
 
@@ -342,27 +348,142 @@ fn get_byte() -> u8 {
     }
 }
 
-/// Reads one line with echo and backspace; input beyond the buffer is dropped.
-fn read_line(buf: &mut [u8]) -> &[u8] {
-    let mut len = 0;
+// What the arrow keys and their neighbours become. In many shells Ctrl and a letter gives the same.
+const HOME: u8 = 1;
+const LEFT: u8 = 2;
+const DELETE: u8 = 4;
+const END: u8 = 5;
+const RIGHT: u8 = 6;
+const DOWN: u8 = 14;
+const UP: u8 = 16;
+
+fn get_key() -> u8 {
+    match get_byte() {
+        // Special keys arrive as ESC, [ or O, perhaps a number, and a last character.
+        0x1b => {
+            if !matches!(get_byte(), b'[' | b'O') {
+                return 0;
+            }
+            let mut number = 0;
+            loop {
+                return match get_byte() {
+                    byte @ (b'0'..=b'9' | b';') => {
+                        number = byte;
+                        continue;
+                    }
+                    b'A' => UP,
+                    b'B' => DOWN,
+                    b'C' => RIGHT,
+                    b'D' => LEFT,
+                    b'H' => HOME,
+                    b'F' => END,
+                    b'~' if number == b'3' => DELETE,
+                    _ => 0,
+                };
+            }
+        }
+        byte => byte,
+    }
+}
+
+/// The last lines, each with a line break after it; the oldest ones make room.
+struct History {
+    bytes: [u8; mem::PAGE_SIZE],
+    len: usize,
+}
+
+impl History {
+    fn add(&mut self, line: &[u8]) {
+        if line.is_empty() || line.len() >= self.bytes.len() || self.get(1) == Some(line) {
+            return;
+        }
+        while self.len + line.len() >= self.bytes.len() {
+            let oldest = self.bytes.iter().position(|&byte| byte == b'\n').map_or(self.len, |end| end + 1);
+            self.bytes.copy_within(oldest..self.len, 0);
+            self.len -= oldest;
+        }
+        self.bytes[self.len..][..line.len()].copy_from_slice(line);
+        self.len += line.len() + 1;
+        self.bytes[self.len - 1] = b'\n';
+    }
+
+    /// The newest line has age 1; age 0 is the empty line after it.
+    fn get(&self, age: usize) -> Option<&[u8]> {
+        self.bytes[..self.len].rsplit(|&byte| byte == b'\n').nth(age)
+    }
+}
+
+/// Moves the cursor back over this text. Turkish letters take several bytes but one place.
+// shortcut: stops at the left edge, so a line longer than the screen looks wrong while it is changed
+fn go_back(text: &[u8]) {
+    text.iter().filter(|&&byte| byte & 0xc0 != 0x80).for_each(|_| sbi::put_byte(0x08));
+}
+
+/// Reads one line with echo; input beyond the buffer is dropped.
+fn read_line<'a>(buf: &'a mut [u8], history: &History) -> &'a [u8] {
+    let (mut len, mut cursor, mut age) = (0, 0usize, 0);
     loop {
-        match get_byte() {
+        let key = get_key();
+        let is_middle = |i: usize| i < len && buf[i] & 0xc0 == 0x80;
+        let mut before = cursor.saturating_sub(1);
+        while is_middle(before) {
+            before -= 1;
+        }
+        let mut after = len.min(cursor + 1);
+        while is_middle(after) {
+            after += 1;
+        }
+        match key {
             b'\r' | b'\n' => {
                 print!("\n");
                 return &buf[..len];
             }
-            0x08 | 0x7f if len > 0 => {
-                len -= 1;
-                // Turkish letters take several bytes; remove the whole character.
-                while len > 0 && buf[len] & 0xc0 == 0x80 {
-                    len -= 1;
-                }
-                print!("\x08 \x08");
+            UP | DOWN => {
+                let new = if key == UP { age + 1 } else { age.max(1) - 1 };
+                let Some(line) = history.get(new) else { continue };
+                go_back(&buf[..cursor]);
+                buf[..line.len()].copy_from_slice(line);
+                (len, cursor, age) = (line.len(), line.len(), new);
+                print!(line, "\x1b[J");
             }
-            byte if byte >= b' ' && byte != 0x7f && len < buf.len() => {
-                buf[len] = byte;
-                len += 1;
-                sbi::put_byte(byte);
+            LEFT => {
+                go_back(&buf[before..cursor]);
+                cursor = before;
+            }
+            RIGHT => {
+                print!(&buf[cursor..after]);
+                cursor = after;
+            }
+            HOME => {
+                go_back(&buf[..cursor]);
+                cursor = 0;
+            }
+            END => {
+                print!(&buf[cursor..len]);
+                cursor = len;
+            }
+            0x08 | 0x7f | DELETE => {
+                let (start, end) = if key == DELETE { (cursor, after) } else { (before, cursor) };
+                go_back(&buf[start..cursor]);
+                buf.copy_within(end..len, start);
+                len -= end - start;
+                cursor = start;
+                print!(&buf[cursor..len], "\x1b[J");
+                go_back(&buf[cursor..len]);
+            }
+            _ if key >= b' ' => {
+                // The bytes of one character come together.
+                let size = key.leading_ones().clamp(1, 4) as usize;
+                let mut character = [key; 4];
+                character[1..size].fill_with(get_byte);
+                if len + size <= buf.len() {
+                    buf.copy_within(cursor..len, cursor + size);
+                    buf[cursor..][..size].copy_from_slice(&character[..size]);
+                    len += size;
+                    print!(&buf[cursor..len]);
+                    cursor += size;
+                    go_back(&buf[cursor..len]);
+                }
             }
             _ => {}
         }

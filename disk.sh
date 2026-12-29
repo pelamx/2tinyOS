@@ -11,4 +11,8 @@ for source in user/*.rs; do
     rustc --edition=2024 -Copt-level=z -Clto -Ccodegen-units=1 -Cpanic=abort -Cstrip=symbols -Clink-arg=-Tuser/user.ld -Clink-arg=--nmagic \
         --target riscv64gc-unknown-none-elf -o "target/user/$name" "$source"
 done
+# web and apt are the only programs with libraries: Cargo.lock pins their exact versions and checksums.
+RUSTFLAGS='-Clink-arg=-T../user/user.ld -Clink-arg=--nmagic' cargo build -q --release --locked \
+    --manifest-path web/Cargo.toml --target riscv64gc-unknown-none-elf --target-dir target/web
+cp target/web/riscv64gc-unknown-none-elf/release/web target/web/riscv64gc-unknown-none-elf/release/apt target/user/
 target/mkdisk "$1" target/user/*

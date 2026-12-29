@@ -10,6 +10,7 @@ mod mem;
 mod net;
 mod pipe;
 mod program;
+mod random;
 mod sbi;
 #[cfg(feature = "selftest")]
 mod selftest;

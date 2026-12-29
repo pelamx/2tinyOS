@@ -1,0 +1,26 @@
+[package]
+name = "web"
+version = "0.1.0"
+edition = "2024"
+
+# The kernel is a package of its own.
+[workspace]
+
+[dependencies]
+rustls = { version = "=0.23.49", default-features = false }
+rustls-webpki = { version = "=0.103.17", default-features = false, features = ["alloc"] }
+webpki-roots = "=1.0.12"
+chacha20poly1305 = { version = "=0.11.0", default-features = false }
+x25519-dalek = { version = "=3.0.0", default-features = false, features = ["static_secrets", "zeroize"] }
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa"] }
+p384 = { version = "=0.14.0", default-features = false, features = ["ecdsa"] }
+rsa = { version = "=0.10.0", default-features = false, features = ["pkcs1v15"] }
+sha2 = { version = "=0.11.3", default-features = false, features = ["oid"] }
+hkdf = { version = "=0.13.0", default-features = false }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

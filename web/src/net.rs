@@ -1,16 +1,11 @@
-//! Fetches a page over HTTP: web example.com/path. Contains the whole network stack it needs:
-//! ARP, IPv4, UDP, DHCP, DNS and one TCP connection.
-// shortcut: no TLS, so anyone on the way can read and change the page; add it before sending secrets
-#![no_std]
-#![no_main]
+//! The network stack: ARP, IPv4, UDP, DHCP, DNS and TCP.
 
-mod sys;
-
-use core::arch::asm;
 use core::net::Ipv4Addr;
 use core::ops::Range;
 
-type Result<T> = core::result::Result<T, &'static str>;
+use crate::sys::{self, alloc::vec::Vec};
+
+pub type Result<T> = core::result::Result<T, &'static str>;
 
 const TIMEOUT: &str = "yanıt yok";
 
@@ -25,63 +20,9 @@ const PSH: u8 = 8;
 const ACK: u8 = 16;
 
 /// The kernel keeps the last 64 frames, for all programs together.
-const WINDOW: u16 = 16 * 1460;
-/// The request must fit in one packet.
-const MAX_REQUEST: usize = 1460;
-
-fn main(args: &str) {
-    if let Err(error) = fetch(args) {
-        eprintln!("{error}");
-    }
-}
-
-fn fetch(url: &str) -> Result<()> {
-    if url.starts_with("https://") {
-        return Err("https henüz yok, yalnızca http");
-    }
-    let url = url.strip_prefix("http://").unwrap_or(url);
-    let (host, path) = url.split_once('/').unwrap_or((url, ""));
-    let (name, port) = host.split_once(':').unwrap_or((host, "80"));
-    let port = port.parse().map_err(|_| "geçersiz adres")?;
-    if name.is_empty() || !url.bytes().all(|byte| byte.is_ascii_graphic()) {
-        return Err("kullanım: web <adres>");
-    }
-
-    let mut net = Net {
-        mac: sys::net_address().map_err(|error| error.text())?,
-        ip: 0,
-        mask: 0,
-        gateway: 0,
-        dns: 0,
-        hop: 0,
-        hop_mac: None,
-        frame: [0; 1514],
-    };
-    net.configure()?;
-    let server = match name.parse::<Ipv4Addr>() {
-        Ok(ip) => ip.to_bits(),
-        Err(_) => net.look_up(name)?,
-    };
-    let mut request = Buffer { bytes: [0; MAX_REQUEST], len: 0 };
-    for part in ["GET /", path, " HTTP/1.0\r\nHost: ", host, "\r\n\r\n"] {
-        request.push(part.as_bytes())?;
-    }
-    net.download(server, port, &request.bytes[..request.len])
-}
-
-struct Buffer {
-    bytes: [u8; MAX_REQUEST],
-    len: usize,
-}
-
-impl Buffer {
-    fn push(&mut self, data: &[u8]) -> Result<()> {
-        let free = self.bytes.get_mut(self.len..self.len + data.len()).ok_or("adres çok uzun")?;
-        free.copy_from_slice(data);
-        self.len += data.len();
-        Ok(())
-    }
-}
+const WINDOW: u16 = 16 * MAX_DATA as u16;
+/// The most data one packet carries.
+const MAX_DATA: usize = 1460;
 
 fn be16(data: &[u8], at: usize) -> u16 {
     u16::from_be_bytes([data[at], data[at + 1]])
@@ -105,12 +46,10 @@ fn pseudo_sum(addresses: &[u8], protocol: u8, len: usize) -> u32 {
     sum(protocol as u32 + len as u32, addresses)
 }
 
-// shortcut: guessable by someone who knows the uptime; use the hardware's random numbers with TLS
-fn random() -> u32 {
-    let time: u64;
-    // SAFETY: only reads the clock.
-    unsafe { asm!("rdtime {}", out(reg) time) };
-    (time.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as u32
+fn random() -> Result<u32> {
+    let mut bytes = [0; 4];
+    sys::random(&mut bytes).map_err(|_| "rastgele sayı alınamadı")?;
+    Ok(u32::from_ne_bytes(bytes))
 }
 
 struct Net {
@@ -126,6 +65,22 @@ struct Net {
 }
 
 impl Net {
+    /// Starts using the network card and gets an address.
+    fn open() -> Result<Net> {
+        let mut net = Net {
+            mac: sys::net_address().map_err(|error| error.text())?,
+            ip: 0,
+            mask: 0,
+            gateway: 0,
+            dns: 0,
+            hop: 0,
+            hop_mac: None,
+            frame: [0; 1514],
+        };
+        net.configure()?;
+        Ok(net)
+    }
+
     fn send_frame(&self, frame: &[u8]) -> Result<()> {
         sys::send_frame(frame).map_err(|error| error.text())
     }
@@ -257,7 +212,7 @@ impl Net {
         const REQUEST: u8 = 3;
         const CONFIRM: u8 = 5;
 
-        let id = random();
+        let id = random()?;
         let (mut offered, mut server) = (0, 0);
         for _ in 0..8 {
             let kind = if server == 0 { DISCOVER } else { REQUEST };
@@ -307,141 +262,195 @@ impl Net {
 
     /// Asks DNS for a name's address.
     fn look_up(&mut self, name: &str) -> Result<u32> {
-        let id = random();
+        let id = random()?;
         let port = 49152 | (id >> 16) as u16;
-        let mut query = Buffer { bytes: [0; MAX_REQUEST], len: 0 };
-        query.push(&(id as u16).to_be_bytes())?;
-        query.push(&[1, 0, 0, 1, 0, 0, 0, 0, 0, 0])?;
+        let mut query = Vec::from((id as u16).to_be_bytes());
+        query.extend([1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+        if name.len() > 253 {
+            return Err("geçersiz adres");
+        }
         for label in name.trim_end_matches('.').split('.') {
             if label.is_empty() || label.len() > 63 {
                 return Err("geçersiz adres");
             }
-            query.push(&[label.len() as u8])?;
-            query.push(label.as_bytes())?;
+            query.push(label.len() as u8);
+            query.extend(label.as_bytes());
         }
-        query.push(&[0, 0, 1, 0, 1])?;
+        query.extend([0, 0, 1, 0, 1]);
         for _ in 0..4 {
-            self.send_udp(self.dns, port, 53, &query.bytes[..query.len])?;
+            self.send_udp(self.dns, port, 53, &query)?;
             let mut wait = 150;
             while let Some(range) = self.receive_udp(53, port, &mut wait)? {
                 let answer = &self.frame[range];
                 let is_ours = be32(&self.frame, 26) == self.dns
-                    && answer.len() >= query.len
-                    && answer[..2] == query.bytes[..2]
+                    && answer.len() >= query.len()
+                    && answer[..2] == query[..2]
                     && answer[2] & 0x80 != 0;
                 if is_ours {
-                    return find_address(answer, query.len).ok_or("adres bulunamadı");
+                    return find_address(answer, query.len()).ok_or("adres bulunamadı");
                 }
             }
         }
         Err("ad sunucusu yanıt vermedi")
     }
+}
 
-    /// Sends the request over a new TCP connection and prints everything that comes back.
-    fn download(&mut self, server: u32, port: u16, request: &[u8]) -> Result<()> {
-        let own_port = 49152 | random() as u16;
-        let first = random();
-        let after_request = first.wrapping_add(1 + request.len() as u32);
-        let mut header = [0; 24];
-        header[..2].copy_from_slice(&own_port.to_be_bytes());
-        header[2..4].copy_from_slice(&port.to_be_bytes());
-        header[14..16].copy_from_slice(&WINDOW.to_be_bytes());
-        let mut send = |net: &mut Net, flags, sequence: u32, expected: u32, data: &[u8]| {
-            header[4..8].copy_from_slice(&sequence.to_be_bytes());
-            header[8..12].copy_from_slice(&expected.to_be_bytes());
-            // Only the first packet has an option: the largest packet we take.
-            let len = if flags == SYN { 24 } else { 20 };
-            header[20..].copy_from_slice(&[2, 4, 5, 180]);
-            header[12] = len as u8 / 4 << 4;
-            header[13] = flags;
-            net.send(TCP, server, &header[..len], data)
+/// A TCP connection.
+pub struct Connection {
+    net: Net,
+    server: u32,
+    port: u16,
+    own_port: u16,
+    /// The number of the next byte we send.
+    sequence: u32,
+    /// The number of the next byte we expect.
+    expected: u32,
+    /// What has arrived; the user of the connection takes it out.
+    pub incoming: Vec<u8>,
+    is_finished: bool,
+}
+
+struct Packet {
+    sequence: u32,
+    acknowledged: u32,
+    flags: u8,
+    /// Where the data is in the frame.
+    data: Range<usize>,
+}
+
+impl Connection {
+    pub fn open(name: &str, port: u16) -> Result<Connection> {
+        let mut net = Net::open()?;
+        let server = match name.parse::<Ipv4Addr>() {
+            Ok(ip) => ip.to_bits(),
+            Err(_) => net.look_up(name)?,
         };
-
-        // The next byte we expect; None until the server answers.
-        let mut expected = None;
-        let mut delivered = false;
-        let mut previous = 0;
-        let mut silent = 0;
-        while silent < 10 {
-            match expected {
-                None => send(self, SYN, first, 0, &[])?,
-                Some(expected) if !delivered => {
-                    send(self, PSH | ACK, first.wrapping_add(1), expected, request)?
-                }
-                Some(expected) => send(self, ACK, after_request, expected, &[])?,
-            }
-            silent += 1;
+        let own_port = 49152 | random()? as u16;
+        let sequence = random()?;
+        let incoming = Vec::new();
+        let mut connection =
+            Connection { net, server, port, own_port, sequence, expected: 0, incoming, is_finished: false };
+        for _ in 0..10 {
+            connection.send_packet(SYN, &[])?;
             let mut wait = 100;
-            while let Some(range) = self.receive(TCP, &mut wait)? {
-                let from = be32(&self.frame, 26);
-                let packet = &mut self.frame[range];
-                if from != server || packet.len() < 20 || be16(packet, 0) != port || be16(packet, 2) != own_port {
+            while let Some(packet) = connection.receive_packet(&mut wait)? {
+                if packet.acknowledged != sequence.wrapping_add(1) {
                     continue;
                 }
-                let (sequence, acknowledged, flags) = (be32(packet, 4), be32(packet, 8), packet[13]);
-                let Some(data) = packet.get_mut((packet[12] >> 4) as usize * 4..) else { continue };
-                let Some(next) = expected else {
-                    if acknowledged != first.wrapping_add(1) {
-                        continue;
-                    }
-                    if flags & RST != 0 {
-                        return Err("bağlantı reddedildi");
-                    }
-                    if flags & (SYN | ACK) == SYN | ACK {
-                        expected = Some(sequence.wrapping_add(1));
-                        silent = 0;
-                        break;
-                    }
-                    continue;
-                };
-                if flags & RST != 0 && sequence == next {
-                    return Err("bağlantı koptu");
+                if packet.flags & RST != 0 {
+                    return Err("bağlantı reddedildi");
                 }
-                if flags & ACK != 0 && acknowledged == after_request {
-                    delivered = true;
-                }
-                let len = data.len() as u32;
-                let mut next = next;
-                let mut finished = false;
-                // Anything out of order is dropped; the acknowledgement makes the server resend it.
-                if sequence == next {
-                    show(data, &mut previous);
-                    next = next.wrapping_add(len);
-                    finished = flags & FIN != 0;
-                    if len > 0 {
-                        silent = 0;
-                        wait = 100;
-                    }
-                }
-                expected = Some(next);
-                if finished {
-                    return send(self, FIN | ACK, after_request, next.wrapping_add(1), &[]);
-                }
-                if len > 0 || flags & (SYN | FIN) != 0 {
-                    let sequence = if delivered { after_request } else { first.wrapping_add(1) };
-                    send(self, ACK, sequence, next, &[])?;
+                if packet.flags & (SYN | ACK) == SYN | ACK {
+                    connection.sequence = packet.acknowledged;
+                    connection.expected = packet.sequence.wrapping_add(1);
+                    connection.send_packet(ACK, &[])?;
+                    return Ok(connection);
                 }
             }
         }
         Err(TIMEOUT)
     }
-}
 
-/// Prints text without control characters, which could otherwise take over the terminal.
-fn show(data: &mut [u8], previous: &mut u8) {
-    let mut len = 0;
-    for i in 0..data.len() {
-        let byte = data[i];
-        let is_control = (byte < b' ' && byte != b'\n' && byte != b'\t')
-            || byte == 0x7f
-            || (*previous == 0xc2 && (0x80..0xa0).contains(&byte));
-        *previous = byte;
-        if !is_control {
-            data[len] = byte;
-            len += 1;
-        }
+    fn send_packet(&mut self, flags: u8, data: &[u8]) -> Result<()> {
+        let mut header = [0; 24];
+        header[..2].copy_from_slice(&self.own_port.to_be_bytes());
+        header[2..4].copy_from_slice(&self.port.to_be_bytes());
+        header[4..8].copy_from_slice(&self.sequence.to_be_bytes());
+        header[8..12].copy_from_slice(&self.expected.to_be_bytes());
+        // Only the first packet has an option: the largest packet we take.
+        let len = if flags == SYN { 24 } else { 20 };
+        header[12] = len as u8 / 4 << 4;
+        header[13] = flags;
+        header[14..16].copy_from_slice(&WINDOW.to_be_bytes());
+        header[20..].copy_from_slice(&[2, 4, 5, 180]);
+        self.net.send(TCP, self.server, &header[..len], data)
     }
-    let _ = sys::write(&data[..len]);
+
+    fn receive_packet(&mut self, wait: &mut u32) -> Result<Option<Packet>> {
+        while let Some(range) = self.net.receive(TCP, wait)? {
+            let from = be32(&self.net.frame, 26);
+            let packet = &self.net.frame[range.clone()];
+            if from != self.server
+                || packet.len() < 20
+                || be16(packet, 0) != self.port
+                || be16(packet, 2) != self.own_port
+            {
+                continue;
+            }
+            let start = (packet[12] >> 4) as usize * 4;
+            if start < 20 || start > packet.len() {
+                continue;
+            }
+            return Ok(Some(Packet {
+                sequence: be32(packet, 4),
+                acknowledged: be32(packet, 8),
+                flags: packet[13],
+                data: range.start + start..range.end,
+            }));
+        }
+        Ok(None)
+    }
+
+    /// Handles the next packet and returns how far the server has our data; None after a pause.
+    fn step(&mut self, wait: &mut u32) -> Result<Option<u32>> {
+        let Some(packet) = self.receive_packet(wait)? else { return Ok(None) };
+        if packet.flags & RST != 0 && packet.sequence == self.expected {
+            return Err("bağlantı koptu");
+        }
+        let len = packet.data.len() as u32;
+        // Anything out of order is dropped; the acknowledgement makes the server resend it.
+        if packet.sequence == self.expected && !self.is_finished {
+            self.incoming.extend_from_slice(&self.net.frame[packet.data]);
+            self.is_finished = packet.flags & FIN != 0;
+            self.expected = self.expected.wrapping_add(len + self.is_finished as u32);
+        }
+        if len > 0 || packet.flags & (SYN | FIN) != 0 {
+            self.send_packet(ACK, &[])?;
+        }
+        Ok(Some(if packet.flags & ACK != 0 { packet.acknowledged } else { self.sequence }))
+    }
+
+    /// Sends data and waits until the server has it.
+    // shortcut: one packet at a time, which is slow for uploads; send a window's worth when something uploads
+    pub fn send(&mut self, data: &[u8]) -> Result<()> {
+        'next: for part in data.chunks(MAX_DATA) {
+            let end = self.sequence.wrapping_add(part.len() as u32);
+            for _ in 0..10 {
+                self.send_packet(PSH | ACK, part)?;
+                let mut wait = 100;
+                while let Some(acknowledged) = self.step(&mut wait)? {
+                    if acknowledged == end {
+                        self.sequence = end;
+                        continue 'next;
+                    }
+                }
+            }
+            return Err(TIMEOUT);
+        }
+        Ok(())
+    }
+
+    /// Waits for more data in `incoming`. False means the server has sent everything.
+    pub fn receive(&mut self) -> Result<bool> {
+        let before = self.incoming.len();
+        for _ in 0..10 {
+            let mut wait = 100;
+            while !self.is_finished && self.step(&mut wait)?.is_some() {
+                if self.incoming.len() > before {
+                    return Ok(true);
+                }
+            }
+            if self.is_finished {
+                return Ok(false);
+            }
+            self.send_packet(ACK, &[])?;
+        }
+        Err(TIMEOUT)
+    }
+
+    pub fn close(&mut self) -> Result<()> {
+        self.send_packet(FIN | ACK, &[])
+    }
 }
 
 /// Finds a DHCP option.

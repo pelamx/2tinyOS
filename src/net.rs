@@ -65,8 +65,8 @@ impl Net {
                 *descriptor = Descriptor { addr, len: PAGE_SIZE as u32, flags: DEVICE_WRITES, next: 0 };
             }
             (*sender).descriptors[0].addr = outgoing.addr();
-            device.add_queue(RECEIVE, receiver)?;
-            device.add_queue(SEND, sender)?;
+            device.add_queue(RECEIVE, receiver, QUEUE_LEN)?;
+            device.add_queue(SEND, sender, QUEUE_LEN)?;
         }
         device.start();
         for i in 0..QUEUE_LEN {

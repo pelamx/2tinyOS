@@ -1,6 +1,6 @@
 # 2tinyOS
 
-Rust ile sıfırdan yazılmış, çok küçük bir RISC-V işletim sistemi. Açılış dosyası **11.020 bayt**
+Rust ile sıfırdan yazılmış, çok küçük bir RISC-V işletim sistemi. Açılış dosyası **12.194 bayt**
 (Rust 1.101 ile) ve dış kütüphane kullanmıyor. QEMU'da çalışır; gerçek donanımda denenmedi.
 
 Bu boyutun içinde şunlar var:
@@ -10,7 +10,7 @@ Bu boyutun içinde şunlar var:
 - sayfa tabloları: her program kendi belleğinde, çekirdekten yalıtılmış çalışır
 - ELF yükleyici ve sistem çağrıları
 - virtio disk sürücüsü ve basit bir dosya sistemi
-- virtio ağ sürücüsü
+- virtio ağ ve rastgele sayı sürücüleri
 
 QEMU ile gelen OpenSBI firmware'i ve diskteki programlar bu boyuta dahil değil.
 
@@ -23,7 +23,7 @@ brew install qemu rustup
 ./run.sh
 ```
 
-İlk çalıştırma, gereken Rust sürümünü indirebilir ve `disk.img` adlı diski oluşturur. Dosyaların bu
+İlk çalıştırma, gereken Rust sürümünü ve şifreleme kütüphanelerini indirebilir ve `disk.img` adlı diski oluşturur. Dosyaların bu
 diskte kalır; silersen onlar da gider. Aynı diskle iki kopya birden çalıştırma, disk bozulabilir.
 Eski biçimdeki bir disk kendiliğinden yenisine taşınır; eskisi `disk.img.v1` ya da `disk.img.v2` adıyla kalır.
 
@@ -49,6 +49,7 @@ Kabuğun kendi komutları:
 | `a > ad`, `a >> ad`, `a < ad` | Çıktıyı dosyaya yazar, dosyanın sonuna ekler, girdiyi dosyadan alır |
 | `<program> [parametre] [&]` | Programı çalıştırır (önce bulunduğun klasöre, sonra `/bin` klasörüne bakar); `&` arka planda başlatır |
 | `Ctrl-C` | Çalışan programı durdurur |
+| `↑` `↓` `←` `→`, `Home`, `End`, `Delete` | Önceki komutları getirir, satırın içinde gezer ve düzeltir; geçmiş kapanınca silinir |
 | `ps`, `kill <no>` | Görevleri listeler, birini durdurur |
 | `mem`, `uptime`, `shutdown` | Diğerleri |
 
@@ -75,7 +76,10 @@ Kabuğun kendi komutları:
 | `date`, `cal`, `uname` | `date '+%d.%m.%Y %H:%M'`, `cal 12 2026`, `uname -a` |
 | `printf`, `basename`, `dirname`, `od`, `md5sum` | `printf '%-5s %03d\n' elma 7`, `od -A -t -c -j -N`, `md5sum -c` |
 | `seq`, `expr`, `factor`, `sleep`, `clear` | `seq -w -s`, `expr "2 * (3 + 4) < 20"`, `sleep 0.5`, `sleep 3m` |
-| `edit`, `web`, `arp` | Metin düzenleyici, `web example.com` ile sayfa indirme, ağ geçidi denetimi |
+| `edit`, `arp` | Kolay metin düzenleyici, ağ geçidi denetimi |
+| `vi` | vim'in temel komutları: `i a I A o O`, `h j k l w b e 0 ^ $ gg G f t`, `d c y` (`dd`, `cw`, `3yy`), `x D C J r p P u ~`, `/ ? n N`, `:w :q :q! :wq :12`. `:s`, `.`, görsel seçim ve renk yok |
+| `web` | `web https://example.com` sayfayı gösterir, `web <adres> > ad` yalnızca sayfayı dosyaya yazar |
+| `apt` | `apt search [kelime]`, `apt install <ad>`, `apt remove <ad>`, `apt list` |
 
 Denemeler için: `hello`, `primes`, `loop` ve çekirdek belleğine ulaşmaya çalışıp durdurulan `hack`.
 
@@ -96,6 +100,13 @@ fn main(args: &str) {
 
 Programların kullanabildiği her şey `user/sys.rs` içinde. `/bin` içinde aynı adlı bir dosya varsa üstüne yazılır.
 
+### Paketler
+
+`apt` bu sistemin kendi paketlerini kurar; Debian ya da Ubuntu paketleri Linux programıdır, burada çalışmaz.
+Yeni bir paket için programı `packages/src/` klasörüne koy (içinde `// about: ` ile başlayan bir açıklama
+satırı olsun), `./packages.sh` çalıştır ve sonucu `main` dalına gönder. İnen her dosyanın SHA-256 özeti denetlenir.
+Başka bir kaynak için `mkdir /apt`, sonra `write /apt/source https://adres/klasör`.
+
 ## Kodun düzeni
 
 | Yer | İçerik |
@@ -106,12 +117,14 @@ Programların kullanabildiği her şey `user/sys.rs` içinde. `/bin` içinde ayn
 | `src/syscall.rs`, `src/program.rs` | Sistem çağrıları ve ELF yükleyici |
 | `src/virtio.rs` | Disk ve ağ sürücülerinin ortak kısmı |
 | `src/disk.rs`, `src/fs.rs`, `src/storage.rs` | Disk ve dosya sistemi |
-| `src/net.rs` | Ağ sürücüsü |
+| `src/net.rs`, `src/random.rs` | Ağ ve rastgele sayı sürücüleri |
 | `src/pipe.rs` | Borular |
 | `src/shell.rs`, `src/keyboard.rs`, `src/sbi.rs` | Komut satırı, klavye ve ekran |
 | `src/builtins.rs` | Derleyicinin çağırdığı küçük bellek fonksiyonları |
 | `src/selftest.rs` | Yalnızca testlerdeki `crash` komutu |
 | `user/` | Kullanıcı programları |
+| `web/` | `web` ve `apt`: TCP/IP, https ve paketler. Kütüphane kullanan tek yer burası (rustls, RustCrypto) |
+| `packages/`, `packages.sh` | `apt` ile kurulan programlar ve listeleri |
 | `boot/`, `tools/squash.rs`, `build-img.sh` | Çekirdeği (yaklaşık 22 KB) sıkıştırıp kendi kendini açan dosyaya çevirir |
 | `tools/mkdisk.rs` | Programları disk dosyasına koyan araç (Mac'te çalışır) |
 
@@ -135,7 +148,8 @@ dosyasına dokunmaz.
   Düzenli ifadelerde
   `\1` gibi geri başvuru desende kullanılamaz, `sed`in yeni yazısında kullanılabilir.
 - Programlar ondalıklı sayı kullanamaz.
-- TCP/IP çekirdekte değil, `web` programının içinde. Şifreleme (https) yok. Programlar ağı aynı anda
+- TCP/IP çekirdekte değil, `web` ve `apt` programlarının içinde. https yalnızca TLS 1.3 ve ChaCha20 ile çalışır; eski
+  sunucular açılmaz. `web` yönlendirmeleri (301) izlemez. Programlar ağı aynı anda
   kullanabilir; her program gelen bütün paketleri görür ve ham paket gönderebilir.
 - Çok sayıda program aynı anda hızla indirirse paket kaçabilir; TCP bunları yeniden ister, yalnızca yavaşlar.
 

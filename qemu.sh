@@ -5,4 +5,5 @@
 exec qemu-system-riscv64 -machine virt -smp "${CORES:-$(getconf _NPROCESSORS_ONLN)}" -m "${MEMORY:-1G}" -rtc base=localtime -nographic -kernel "$1" \
     -global virtio-mmio.force-legacy=false \
     -drive "file=${DISK:-disk.img},if=none,format=raw,id=disk" -device virtio-blk-device,drive=disk \
-    -netdev user,id=net -device virtio-net-device,netdev=net
+    -netdev user,id=net -device virtio-net-device,netdev=net \
+    -device virtio-rng-device

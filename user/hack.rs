@@ -7,7 +7,7 @@ mod sys;
 use core::slice;
 use sys::fs::Error;
 
-const KERNEL: *mut u8 = 0x8020_3000 as *mut u8;
+const KERNEL: *mut u8 = 0x8020_4000 as *mut u8;
 
 fn main(_args: &str) {
     // SAFETY: none of this is safe, on purpose; the kernel must refuse it or stop this program.

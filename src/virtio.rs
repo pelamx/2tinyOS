@@ -110,14 +110,16 @@ impl Device {
         (read(registers, STATUS) & FEATURES_OK != 0).then_some(Device { registers })
     }
 
+    /// The device uses the first `len` places of both rings; a power of two up to QUEUE_LEN.
+    ///
     /// # Safety
     /// `queue` must be zeroed memory that stays valid forever.
-    pub unsafe fn add_queue(&self, index: u32, queue: *mut Queue) -> Option<()> {
+    pub unsafe fn add_queue(&self, index: u32, queue: *mut Queue, len: usize) -> Option<()> {
         write(self.registers, QUEUE_SELECT, index);
-        if read(self.registers, QUEUE_SIZE_MAX) < QUEUE_LEN as u32 {
+        if read(self.registers, QUEUE_SIZE_MAX) < len as u32 {
             return None;
         }
-        write(self.registers, QUEUE_SIZE, QUEUE_LEN as u32);
+        write(self.registers, QUEUE_SIZE, len as u32);
         let set_address = |register, addr: usize| {
             write(self.registers, register, addr as u32);
             write(self.registers, register + 4, (addr >> 32) as u32);

@@ -2,7 +2,7 @@
 
 use crate::fs::{Error, NAME_SIZE, Name};
 use crate::trap::Frame;
-use crate::{keyboard, mem, net, print, storage, task};
+use crate::{keyboard, mem, net, print, random, storage, task};
 
 // Numbers match user/sys.rs.
 const EXIT: usize = 0;
@@ -22,6 +22,7 @@ const TIME: usize = 13;
 const DISK_SIZE: usize = 14;
 const READ_INPUT: usize = 15;
 const PIPES: usize = 16;
+const RANDOM: usize = 17;
 
 /// Returns the registers to continue with.
 pub fn handle(frame: *mut Frame) -> *mut Frame {
@@ -90,6 +91,9 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         number @ (READ_FILE | WRITE_FILE | LIST..=RENAME) => file_call(number, a0, a1, a2, a3),
         number @ (SEND_FRAME | RECEIVE_FRAME | NET_ADDRESS) => net_call(number, a0, a1),
         TIME => Ok(mem::clock()),
+        // Returns how many bytes it wrote, which can be fewer than asked for.
+        RANDOM => random::read(a1, |data| task::copy_to_user(a0, data).map(|()| data.len()))
+            .and_then(|len| len.ok_or(Error::BadAddress)),
         DISK_SIZE => storage::with(|fs| Ok(fs.size())),
         _ => Err(Error::NotFound),
     };

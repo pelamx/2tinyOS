@@ -63,7 +63,7 @@ boot 'arp\rmem\rrun hack &\rrun hello &\rloop &\r' 'echo hala ayakta\rps\rkill 0
 expect '(> )?çekirdek, kendi belleğini yazdırmayı reddetti'
 expect '(> )?çekirdek, kendi belleğinin üstüne dosya okumayı reddetti'
 expect '(> )?çekirdek, kendi belleğini ağa göndermeyi reddetti'
-expect 'hack durdu: okuma hatası \(scause=0xd, komut=0x200001[0-9a-f]{4}, adres=0x80203000\)'
+expect 'hack durdu: okuma hatası \(scause=0xd, komut=0x200001[0-9a-f]{4}, adres=0x80204000\)'
 expect '(> )?merhaba, ben bir kullanıcı programıyım'
 expect 'sayıyorum: 3'
 expect 'hala ayakta'
@@ -536,6 +536,41 @@ ls|grep out3
 rm out out2 out3 out4
 END
 )"
+# Arrow keys bring back earlier commands and move in the line.
+up='\033[A' down='\033[B' right='\033[C' left='\033[D'
+boot "echo bir\recho iki\r$up$up\r$up$up$up$up$up$up$down\177\177ki üç\r" \
+    "eho çark$left$left$left$left$left$left${left}c\033[F!\033[HX$left\033[3~\r$up$left\177ş\r$up$down\recho a$left$left$right\033[5~b\rshutdown\r"
+[ "$(printf '%s\n' "$out" | grep -cx bir)" -eq 2 ] || fail 'history'
+expect 'iki üç'
+expect 'çark!'
+expect 'çarş!'
+expect 'ba'
+
+# The same keys must change a file as in this computer's vi.
+printf 'bir iki  uc, dort\n  bes alti\n\nyedi (sekiz) dokuz\non bir\nson satir\n' >target/vi.txt
+number=0
+while IFS= read -r line; do
+    number=$((number + 1))
+    cp target/vi.txt "target/vi$number"
+    printf "$line:wq\r" >target/keys
+    vim -u NONE -N -i NONE -n -s target/keys "target/vi$number" >/dev/null 2>&1 </dev/null
+    boot "printf 'bir iki  uc, dort\\\\n  bes alti\\\\n\\\\nyedi (sekiz) dokuz\\\\non bir\\\\nson satir\\\\n' > v\rvi v\r" "$line:wq\r" 'clear\rcat -E v\rrm v\rshutdown\r'
+    printf '%s\n' "$out" | sed -n '/cat -E v$/,/rm v$/p' | sed '1d;$d;s/\$$//' | cmp - "target/vi$number" || fail "vi: $line"
+done <<'END'
+wcwIKI\033wdwjddjp
+2dwA!\033jjJx3Gofoo\rbar\033kP
+yyjp2jyw$pGo\033iend\033ggOilk\033
+/bir\rnxx?iki\rD4GfsrSt)~Gkx
+jw2x$XebiZ\033GddkddP0C new\033
+yej$p3Gp:4\r2dd2Gwcc!\033k^d$
+lly2lP3p2jdGggG
+END
+# u is missing above, because vi takes back all keys of a script at once. The screen shows the messages.
+boot 'echo bir iki > v\rvi v\r' 'dwxuuiş\033[D\033[C\177ç\033oyeni\033u:q\r' ':wq\rcat -E v\rvi v\r' 'ddix\033:q!\rcat v\rrm v\rshutdown\r'
+expect 'çbir iki\$'
+expect 'çbir iki'
+printf '%s\n' "$out" | grep -q 'KAYDEDİLMEDİ! :w kaydeder' || fail 'vi: unsaved'
+
 # Every program must be in the help.
 boot 'help -a\rhelp sort yok\r' 'shutdown\r'
 for program in target/user/*; do expect "  $(basename "$program") +[^ ].*"; done
@@ -710,6 +745,54 @@ boot "$page$page$page$page" '' 'shutdown\r'
 [ "$(printf '%s\n' "$out" | grep -c 'HTTP/1.0 200 OK')" -eq 4 ] || fail 'parallel downloads'
 # Their packets mix on the screen, so only the total can be checked.
 [ "$(printf '%s\n' "$out" | wc -c)" -ge $((4 * $(wc -c <target/page.txt))) ] || fail 'parallel pages'
+
+# Into a file goes only the page, and an error page does not count.
+boot 'web 10.0.2.2:18099/page.txt | sha256sum\rweb 10.0.2.2:18099/yok > hata.txt\r' 'wc -c hata.txt\rrm hata.txt\rshutdown\r'
+expect "$(shasum -a 256 <target/page.txt | cut -d ' ' -f 1)  -"
+expect 'sayfa alınamadı'
+
+# A server that cannot prove who it is must not get the request.
+openssl req -x509 -newkey rsa:2048 -nodes -keyout target/key.pem -out target/cert.pem -days 2 -subj /CN=10.0.2.2 2>/dev/null
+openssl s_server -accept 18097 -cert target/cert.pem -key target/key.pem -tls1_3 -www >target/s_server.txt 2>&1 &
+secure=$!
+trap 'kill $server $secure' EXIT
+boot 'web https://10.0.2.2:18097/\r' '' 'shutdown\r'
+expect 'sunucunun kimliği doğrulanamadı, bağlantı kesildi'
+# The rest needs the internet.
+if curl -fsm 10 https://example.com >/dev/null; then
+    boot 'web https://example.com > e.html\r' '' 'grep -c "Example Domain" e.html\rrm e.html\rshutdown\r'
+    expect 1
+else
+    echo 'no internet: https was not tested' >&2
+fi
+
+# apt, with a copy of the real packages and a damaged one.
+while read -r name size sum about; do
+    [ "$(shasum -a 256 <"packages/$name")" = "$sum  -" ] || fail "run packages.sh: $name"
+done <packages/index.txt
+rm -rf target/packages
+mkdir target/packages
+cp packages/index.txt packages/2048 packages/life target/packages
+echo 'bad 6 00 bozuk' >>target/packages/index.txt
+echo 'ls 6 00 sahte' >>target/packages/index.txt
+echo hello >target/packages/bad
+boot 'mkdir apt\rwrite apt/source http://10.0.2.2:18099/packages\rapt search oyunu\rapt install 2048 bad ls life\r' \
+    'life 2 | tail -n 1\rapt remove life ls\rlife\rapt list\r2048\r' 'q' 'which 2048 bad\rapt remove 2048\rrm -r apt\rshutdown\r'
+expect '2048 +2048 oyunu: .* \(5\.[0-9]K\)'
+expect '2048 kuruldu .*'
+expect 'bad: inen dosya bozuk, kurulmadı'
+expect 'ls: sistemin kendi programı, değiştirilmedi'
+expect 'tur 2'
+expect 'life silindi'
+expect 'ls: apt ile kurulmamış'
+expect 'bilinmeyen komut: life \(help yaz\)'
+expect '2048 +2048 oyunu: [^(]*'
+expect 'oklar ya da w a s d: .*'
+expect '/bin/2048'
+printf '%s\n' "$out" | grep -qx '/bin/bad' && fail 'damaged package'
+echo 'bozuk ../x' >target/packages/index.txt
+boot 'mkdir apt\rwrite apt/source http://10.0.2.2:18099/packages\rapt search\r' 'rm -r apt\rshutdown\r'
+expect 'paket listesi bozuk'
 
 # The crash command exists only in this build.
 ./build-img.sh "$image" --features selftest || exit 1

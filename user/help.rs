@@ -46,6 +46,7 @@ const GROUPS: [(&str, &[Command]); 8] = [
         ("head", "dosyanın başı: head -n 5 a.txt"),
         ("tail", "dosyanın sonu: tail -n 5 a.txt"),
         ("edit", "metin düzenleyici: Ctrl-S kaydeder, Ctrl-Q çıkar"),
+        ("vi", "vim gibi düzenleyici: i yaz, Esc, :wq kaydet ve çık, :q! çık"),
         ("nl", "satırları numaralar"),
         ("tac", "satırları sondan başa yazar"),
         ("rev", "her satırı tersten yazar"),
@@ -78,7 +79,8 @@ const GROUPS: [(&str, &[Command]); 8] = [
         ("base64", "Base64 olarak yazar, -d ile çözer"),
     ]),
     ("Ağ", &[
-        ("web", "internetten sayfa indirir: web example.com"),
+        ("web", "internetten sayfa indirir: web https://example.com"),
+        ("apt", "internetten program kurar: apt search, apt install 2048"),
         ("arp", "ağ geçidine ulaşılıyor mu, denetler"),
     ]),
     ("Diğer", &[

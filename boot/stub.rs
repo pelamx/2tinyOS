@@ -11,7 +11,7 @@ core::arch::global_asm!(
     ".global _start",
     "_start:",
     ".option norelax",
-    "auipc s2, 3",     // BASE
+    "auipc s2, 4",     // BASE
     "auipc s0, 0x100", // _start + 0x100004
     "jal s4, 1f",
     ".incbin \"boot/payload.bin\"",
