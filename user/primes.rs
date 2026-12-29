@@ -6,7 +6,7 @@ mod sys;
 
 fn main(args: &str) {
     let Ok(limit) = args.parse::<usize>() else {
-        println!("kullanım: primes <sayı>");
+        eprintln!("kullanım: primes <sayı>");
         return;
     };
     let is_prime = |n: &usize| (2..).take_while(|d| d * d <= *n).all(|d| n % d != 0);

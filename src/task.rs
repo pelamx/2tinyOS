@@ -3,8 +3,9 @@
 use core::arch::asm;
 use core::ptr;
 
-use crate::fs::NAME_SIZE;
+use crate::fs::Name;
 use crate::mem::{self, AddressSpace};
+use crate::pipe::{self, Pipe};
 use crate::trap::{self, Frame};
 use crate::{print, sbi};
 
@@ -16,8 +17,12 @@ struct Task {
     id: usize,
     /// All tasks form a circle.
     next: *mut Task,
-    /// Zero-padded.
-    name: [u8; NAME_SIZE],
+    name: Name,
+    /// Where the program's paths start.
+    folder: Name,
+    /// Null without a pipe.
+    input: *mut Pipe,
+    output: *mut Pipe,
     /// Only user programs have one.
     space: Option<AddressSpace>,
     wake_at: u64,
@@ -41,12 +46,14 @@ impl Task {
 
     fn free(&'static mut self) {
         self.space = None;
+        pipe::close(self.input, true, false);
+        pipe::close(self.output, false, true);
         // SAFETY: the page came from alloc, and nothing refers to the task any more.
         mem::free(unsafe { &mut *ptr::from_mut(self).cast() });
     }
 
     fn show_name(&self) {
-        print!(self.name.split(|&byte| byte == 0).next().unwrap_or(b""));
+        print!(self.name.last());
     }
 }
 
@@ -115,7 +122,7 @@ fn current_space() -> &'static mut Option<AddressSpace> {
 /// Makes a task for the running boot code and returns where to save its registers.
 pub fn init() -> *mut Frame {
     let shell = Task::new().unwrap();
-    shell.name[..5].copy_from_slice(b"kabuk");
+    shell.name = Name::new(&Name::ROOT, b"kabuk").unwrap_or(Name::ROOT);
     shell.running = true;
     shell.next = shell;
     with_table(|table| {
@@ -125,8 +132,14 @@ pub fn init() -> *mut Frame {
     &raw mut shell.frame
 }
 
-/// Starts a loaded user program; returns None when memory is full.
-pub fn spawn_user(name: &[u8], space: AddressSpace, entry: usize, args_len: usize) -> Option<usize> {
+/// Starts a loaded user program, which then owns its ends of the pipes. None means full memory.
+pub fn spawn_user(
+    name: &Name,
+    folder: &Name,
+    (space, entry): (AddressSpace, usize),
+    args_len: usize,
+    (input, output): (*mut Pipe, *mut Pipe),
+) -> Option<usize> {
     let args = mem::USER_END - args_len;
     let frame = Frame::user(entry, args & !15, args, args_len); // stacks must be 16-byte aligned
     with_table(|table| {
@@ -134,7 +147,9 @@ pub fn spawn_user(name: &[u8], space: AddressSpace, entry: usize, args_len: usiz
         table.last_id += 1;
         task.id = table.last_id;
         task.frame = frame;
-        task.name[..name.len()].copy_from_slice(name);
+        task.name = *name;
+        task.folder = *folder;
+        (task.input, task.output) = (input, output);
         task.space = Some(space);
         task.next = table.shell;
         let shell = table.shell;
@@ -195,6 +210,12 @@ pub fn add_memory(addr: usize) -> bool {
     addr >= mem::MEMORY_START && current_space().as_mut().is_some_and(|space| space.find(addr, mem::W).is_some())
 }
 
+/// The folder the current program was started in.
+pub fn folder() -> &'static Name {
+    // SAFETY: as in current_space.
+    unsafe { &(*current()).folder }
+}
+
 /// The number of the next network frame the current program reads.
 pub fn next_frame() -> &'static mut u16 {
     // SAFETY: as in current_space.
@@ -208,11 +229,30 @@ pub fn show_current() {
     unsafe { (*current()).show_name() };
 }
 
-/// Prints bytes from the current program's memory; None if it may not read some of them.
-pub fn print_user(start: usize, len: usize) -> Option<()> {
+/// The current program's input and output pipes.
+pub fn pipes() -> (Option<&'static mut Pipe>, Option<&'static mut Pipe>) {
+    // SAFETY: as in current_space; a pipe exists as long as a task has one of its ends.
+    unsafe { ((*current()).input.as_mut(), (*current()).output.as_mut()) }
+}
+
+/// Prints bytes from the current program's memory on the screen or into a pipe; None if it may not
+/// read some of them.
+pub fn print_user(start: usize, len: usize, pipe: Option<&mut Pipe>) -> Option<()> {
     let space = current_space().as_mut()?;
-    for addr in start..start.checked_add(len)? {
-        sbi::put_byte(space.read_byte(addr)?);
+    let end = start.checked_add(len)?;
+    match pipe {
+        Some(pipe) => {
+            for addr in start..end {
+                if !pipe.put(space.read_byte(addr)?) {
+                    break;
+                }
+            }
+        }
+        None => {
+            for addr in start..end {
+                sbi::put_byte(space.read_byte(addr)?);
+            }
+        }
     }
     Some(())
 }

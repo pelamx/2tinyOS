@@ -1,74 +1,244 @@
 //! The command line. It works on bytes, because checking UTF-8 would only add code.
 
-use crate::fs::Error;
+use core::ptr;
+
+use crate::fs::{Error, Name};
+use crate::pipe::{self, Pipe};
 use crate::{keyboard, mem, print, program, sbi, storage, task, trap};
 
 const CTRL_C: u8 = 3;
+/// How much a program may be ahead of the one that reads its output.
+const PIPE_SIZE: usize = 64 << 10;
 const LOAD_FAILED: &str = "yüklenemedi: dosya bozuk ya da bellek dolu\n";
-
-const HELP: &str = "\
-ls, cat <ad>, write <ad> <yazı>, rm <ad>, mv <ad> <yeni ad>
-<program> [&], ps, kill <no>, Ctrl-C
-echo <yazı>, mem, uptime, shutdown
-diskte: cp head grep wc hex sleep clear edit web
-";
 
 pub fn run() -> ! {
     let mut buf = [0; mem::PAGE_SIZE];
+    let mut folder = Name::ROOT;
     loop {
-        print!("> ");
-        execute(read_line(&mut buf).trim_ascii());
+        print!(folder.file(), "> ");
+        execute(read_line(&mut buf).trim_ascii(), &mut folder);
     }
 }
 
 // One list to search is much smaller than comparing with each name in code.
-// execute and file_command use the positions in it.
-const COMMANDS: &[u8] = b"help echo uptime mem ps run kill shutdown ls cat write rm mv";
+// builtin and file_command use the positions in it.
+const COMMANDS: &[u8] = b"uptime mem ps kill shutdown write cd pwd";
 
-fn execute(line: &[u8]) {
-    let (command, args) = split(line);
-    if command.is_empty() {
-        return;
-    }
+fn execute(line: &[u8], folder: &mut Name) {
     #[cfg(feature = "selftest")]
-    if command == b"crash" {
+    if let (b"crash", args) = split(line) {
         crate::selftest::crash(args);
     }
+    match split(line).0 {
+        b"" => {}
+        // Its text may contain anything, also | and >.
+        b"write" => {
+            builtin(line, folder);
+        }
+        _ => pipeline(line, folder),
+    }
+}
+
+/// Runs a command of the shell itself; returns whether it is one.
+fn builtin(line: &[u8], folder: &mut Name) -> bool {
+    let (command, args) = split(line);
     match COMMANDS.split(|&byte| byte == b' ').position(|name| name == command) {
-        // help
-        Some(0) => print!(HELP),
-        // echo
-        Some(1) => print!(args, "\n"),
         // uptime
-        Some(2) => print!((trap::now() / trap::TICKS_PER_MS / 1000) as usize, " saniyedir açık\n"),
+        Some(0) => print!((trap::now() / trap::TICKS_PER_MS / 1000) as usize, " saniyedir açık\n"),
         // mem
-        Some(3) => print!(mem::free_kb(), " KB boş\n"),
+        Some(1) => print!(mem::free_kb(), " KB boş\n"),
         // ps
-        Some(4) => task::list(),
-        // run
-        Some(5) => start_program(args),
+        Some(2) => task::list(),
         // kill
-        Some(6) => {
+        Some(3) => {
             // kill refuses 0, the shell itself.
             let digit = |byte: u8| byte.is_ascii_digit().then(|| (byte - b'0') as usize);
             let id = args.iter().try_fold(0, |id, &byte| Some(id * 10 + digit(byte)?)).unwrap_or(0);
             if !task::kill(id) {
                 print!("durdurulamaz\n");
             } else {
+                // Nothing more to print, and other tasks may print while this sleeps.
+                pipe::capture(ptr::null_mut());
                 while task::is_alive(id) {
                     task::sleep_ms(1);
                 }
             }
         }
         // shutdown
-        Some(7) => sbi::shutdown(),
+        Some(4) => sbi::shutdown(),
         Some(command) => {
-            if let Err(error) = file_command(command, args) {
+            if let Err(error) = file_command(command, args, folder) {
                 print!(error.text(), "\n");
             }
         }
-        None => start_program(line),
+        None => return false,
     }
+    true
+}
+
+/// A line of commands that is being started.
+struct Pipeline<'a> {
+    /// The reader's end of the pipe from the previous command; null for none.
+    input: *mut Pipe,
+    /// Both ends of the pipe for the next command's output; null for none.
+    output: *mut Pipe,
+    /// The file that gets the output.
+    target: Option<&'a [u8]>,
+    /// The programs have the numbers from first to last; 0 for none.
+    first: usize,
+    last: usize,
+    in_background: bool,
+}
+
+fn pipeline(line: &[u8], folder: &mut Name) {
+    let (line, in_background) = match line {
+        [rest @ .., b'&'] => (rest.trim_ascii(), true),
+        _ => (line, false),
+    };
+    let null = ptr::null_mut();
+    let mut state = Pipeline { input: null, output: null, target: None, first: 0, last: 0, in_background };
+    let result = state.start(line, folder);
+    let ids = state.first.max(1)..state.last + 1;
+    match result {
+        Ok(()) if in_background && state.last > 0 => print!("görev ", state.last, " başladı\n"),
+        Ok(()) => {
+            task::set_foreground(state.last);
+            let is_done = wait(ids);
+            // SAFETY: this still has the reader's end.
+            if let (Some(name), Some(pipe), true) = (state.target, unsafe { state.input.as_mut() }, is_done)
+                && !pipe.is_broken
+            {
+                let write = |fs: &mut crate::fs::Fs<_>| {
+                    fs.write(&Name::new(folder, name)?, pipe.len, |_, data| {
+                        data.iter_mut().try_for_each(|byte| pipe.take().map(|next| *byte = next))
+                    })
+                };
+                if let Err(error) = storage::with(write) {
+                    print!(name, ": ", error.text(), "\n");
+                }
+            }
+        }
+        Err(message) => {
+            print!(message);
+            ids.for_each(|id| {
+                task::kill(id);
+            });
+        }
+    }
+    pipe::close(state.input, true, false);
+    pipe::close(state.output, true, true);
+}
+
+const MISPLACED: &str = "| < ya da > yanlış yerde\n";
+
+impl<'a> Pipeline<'a> {
+    /// An error is a message to print; an empty one was printed already.
+    fn start(&mut self, mut rest: &'a [u8], folder: &mut Name) -> Result<(), &'static str> {
+        loop {
+            let (command, after) = rest.split_at(find_operator(rest));
+            let command = command.trim_ascii();
+            let command = if let (b"run", program) = split(command) { program } else { command };
+            rest = after;
+            while let [operator @ (b'<' | b'>'), after @ ..] = rest {
+                let is_input = *operator == b'<';
+                let (is_append, after) = match after {
+                    [b'>', after @ ..] if !is_input => (true, after),
+                    _ => (false, after),
+                };
+                let after = after.trim_ascii_start();
+                let len = after.iter().position(|byte| b" |<>".contains(byte)).unwrap_or(after.len());
+                let name = &after[..len];
+                rest = after[len..].trim_ascii_start();
+                let used = if is_input { self.input } else { self.output };
+                if name.is_empty() || !used.is_null() || !is_input && self.in_background {
+                    return Err(MISPLACED);
+                }
+                let pipe = pipe::new(usize::MAX).ok_or(LOAD_FAILED)?;
+                if is_input {
+                    self.input = pipe;
+                } else {
+                    (self.output, self.target) = (pipe, Some(name));
+                }
+                // SAFETY: this has the pipe's ends.
+                let pipe = unsafe { &mut *if is_input { self.input } else { self.output } };
+                let result = if is_input || is_append { fill(pipe, name, folder) } else { Ok(()) };
+                if is_input {
+                    pipe::close(pipe, false, true);
+                }
+                match result {
+                    Err(Error::NotFound) if is_append => {}
+                    Err(error) => {
+                        print!(name, ": ", error.text(), "\n");
+                        return Err("");
+                    }
+                    Ok(()) => {}
+                }
+            }
+            let has_next = match rest {
+                [] => false,
+                [b'|', after @ ..] if self.target.is_none() => {
+                    rest = after;
+                    self.output = pipe::new(PIPE_SIZE).ok_or(LOAD_FAILED)?;
+                    true
+                }
+                _ => return Err(MISPLACED),
+            };
+            if command.is_empty() {
+                return Err(MISPLACED);
+            }
+
+            pipe::capture(self.output);
+            let is_builtin = builtin(command, folder);
+            pipe::capture(ptr::null_mut());
+            if is_builtin {
+                pipe::close(self.input, true, false);
+                pipe::close(self.output, false, true);
+            } else {
+                self.last = start_program(command, folder, (self.input, self.output)).ok_or("")?;
+                if self.first == 0 {
+                    self.first = self.last;
+                }
+            }
+            (self.input, self.output) = (self.output, ptr::null_mut());
+            if !has_next {
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// Finds the first | < or > that is not in quotes or after a backslash.
+fn find_operator(line: &[u8]) -> usize {
+    let mut quote = None;
+    let mut is_escaped = false;
+    for (i, &byte) in line.iter().enumerate() {
+        match byte {
+            _ if is_escaped => is_escaped = false,
+            _ if quote == Some(byte) => quote = None,
+            _ if quote.is_some() => {}
+            b'\\' => is_escaped = true,
+            b'\'' | b'"' => quote = Some(byte),
+            b'|' | b'<' | b'>' => return i,
+            _ => {}
+        }
+    }
+    line.len()
+}
+
+/// Puts a file into a pipe.
+fn fill(pipe: &mut Pipe, name: &[u8], folder: &Name) -> Result<(), Error> {
+    storage::with(|fs| {
+        let file = fs.open(&Name::new(folder, name)?)?;
+        let mut done = 0;
+        while done < file.size {
+            let data = fs.data(file, done)?;
+            if !data.iter().all(|&byte| pipe.put(byte)) {
+                return Err(Error::NoMemory);
+            }
+            done += data.len();
+        }
+        Ok(())
+    })
 }
 
 /// Splits off the first word.
@@ -78,80 +248,77 @@ fn split(line: &[u8]) -> (&[u8], &[u8]) {
     (word, rest.trim_ascii())
 }
 
-fn file_command(command: usize, args: &[u8]) -> Result<(), Error> {
+fn file_command(command: usize, args: &[u8], folder: &mut Name) -> Result<(), Error> {
     storage::with(|fs| match command {
-        // ls
-        8 => fs.list(|name, size| print!(size, "\t", name, "\n")),
-        // cat
-        9 => {
-            let file = fs.open(args)?;
-            let mut done = 0;
-            while done < file.size {
-                let text = fs.data(file, done)?;
-                if text.contains(&0) {
-                    print!("metin değil\n");
-                    break;
-                }
-                print!(text);
-                done += text.len();
-            }
-            Ok(())
-        }
         // write
-        10 => {
+        5 => {
             let (name, text) = split(args);
             // The byte after the text becomes the end of the line.
-            fs.write(name, text.len() + 1, |offset, data| {
+            fs.write(&Name::new(folder, name)?, text.len() + 1, |offset, data| {
                 for (i, byte) in data.iter_mut().enumerate() {
                     *byte = *text.get(offset + i).unwrap_or(&b'\n');
                 }
                 Some(())
             })
         }
-        // rm
-        11 => fs.remove(args),
-        // mv
+        // cd
+        6 => {
+            let name = Name::new(folder, if args.is_empty() { b"/" } else { args })?;
+            if !fs.has_folder(&name)? {
+                return Err(Error::NoFolder);
+            }
+            *folder = name;
+            Ok(())
+        }
+        // pwd
         _ => {
-            let (old, new) = split(args);
-            fs.rename(old, new)
+            print!("/", folder.file(), "\n");
+            Ok(())
         }
     })
 }
 
-fn start_program(line: &[u8]) {
-    let (line, background) = match line {
-        [rest @ .., b'&'] => (rest.trim_ascii(), true),
-        _ => (line, false),
-    };
+/// Looks for the program in the current folder and then in /bin. None means it did not start, and why
+/// has been printed.
+fn start_program(line: &[u8], folder: &Name, pipes: (*mut Pipe, *mut Pipe)) -> Option<usize> {
     let (name, args) = split(line);
     let loaded = storage::with(|fs| {
-        let file = fs.open(name)?;
-        Ok(program::load(fs, file, args))
+        let mut path = Name::new(folder, name)?;
+        let file = match fs.open(&path) {
+            Err(Error::NotFound | Error::IsFolder) if !name.contains(&b'/') => {
+                path = Name::new(&Name::new(folder, b"/bin")?, name)?;
+                fs.open(&path)
+            }
+            result => result,
+        }?;
+        Ok(program::load(fs, file, args).map(|program| (path, program)))
     });
-    let (space, entry) = match loaded {
-        Ok(Some(program)) => program,
-        Ok(None) => return print!(LOAD_FAILED),
-        Err(Error::NotFound) => return print!("bilinmeyen komut: ", name, " (help yaz)\n"),
-        Err(error) => return print!(error.text(), "\n"),
-    };
-    match task::spawn_user(name, space, entry, args.len()) {
-        Some(id) if background => print!("görev ", id, " başladı\n"),
-        Some(id) => {
-            task::set_foreground(id);
-            wait(id);
+    match loaded {
+        Ok(program) => {
+            let id = program.and_then(|(path, program)| task::spawn_user(&path, folder, program, args.len(), pipes));
+            if id.is_none() {
+                print!(LOAD_FAILED);
+            }
+            return id;
         }
-        None => print!(LOAD_FAILED),
+        Err(Error::NotFound) => print!("bilinmeyen komut: ", name, " (help yaz)\n"),
+        Err(error) => print!(error.text(), "\n"),
     }
+    None
 }
 
-/// Passes keys to a foreground program until it ends.
-fn wait(id: usize) {
-    while task::is_alive(id) {
+/// Passes keys to the foreground program until all of these have ended. Returns false after Ctrl-C.
+fn wait(ids: core::ops::Range<usize>) -> bool {
+    let mut is_done = true;
+    while ids.clone().any(task::is_alive) {
         while let Some(byte) = sbi::poll_byte() {
             if byte == CTRL_C {
-                task::kill(id);
+                ids.clone().for_each(|id| {
+                    task::kill(id);
+                });
                 while keyboard::pop().is_some() {}
                 print!("\x1b[?1049l\ndurduruldu\n"); // also leaves the full-screen mode edit uses
+                is_done = false;
                 break;
             }
             keyboard::push(byte);
@@ -163,6 +330,7 @@ fn wait(id: usize) {
         task::sleep_ms(if keyboard::is_crowded() { 100 } else { 1 });
     }
     task::set_foreground(0);
+    is_done
 }
 
 fn get_byte() -> u8 {

@@ -20,6 +20,18 @@ const USER_ENTRIES: core::ops::Range<usize> = 128..256;
 const DEVICES_PHYS: usize = 0x1000_1000;
 const DEVICES_START: usize = USER_START - BIG_PAGE_SIZE;
 
+// The "goldfish" clock of QEMU virt, mapped after the virtio devices.
+const CLOCK_PHYS: usize = 0x10_1000;
+const CLOCK: usize = DEVICES_START + 8 * PAGE_SIZE;
+
+/// The date and time in seconds since 1970.
+pub fn clock() -> usize {
+    let registers = CLOCK as *const u32;
+    // SAFETY: init mapped the clock. Reading the low half first keeps the high half that belongs to it.
+    let (low, high) = unsafe { (registers.read_volatile(), registers.add(1).read_volatile()) };
+    ((high as usize) << 32 | low as usize) / 1_000_000_000
+}
+
 /// Where the virtio devices' registers are mapped.
 pub fn device_pages() -> impl Iterator<Item = usize> {
     (0..8).map(|i| DEVICES_START + i * PAGE_SIZE)
@@ -281,6 +293,7 @@ pub fn init() {
     for (i, virt) in device_pages().enumerate() {
         map(root, virt, DEVICES_PHYS + i * PAGE_SIZE, R | W, 0).unwrap();
     }
+    map(root, CLOCK, CLOCK_PHYS, R, 0).unwrap();
 
     KERNEL_SATP.store(satp(root), Relaxed);
     activate(None);

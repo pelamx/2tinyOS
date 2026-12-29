@@ -26,7 +26,7 @@ struct Editor {
 
 fn main(name: &str) {
     if name.is_empty() {
-        println!("kullanım: edit <dosya>");
+        eprintln!("kullanım: edit <dosya>");
         return;
     }
     let text = sys::memory();
@@ -34,12 +34,12 @@ fn main(name: &str) {
         Ok(len) => len,
         Err(Error::NotFound) => 0,
         Err(error) => {
-            println!("{}", error.text());
+            eprintln!("{}", error.text());
             return;
         }
     };
     if str::from_utf8(&text[..len]).is_err() {
-        println!("bu bir metin dosyası değil");
+        eprintln!("bu bir metin dosyası değil");
         return;
     }
     let mut editor = Editor { text, len, cursor: 0, top: 0, modified: false, message: "" };

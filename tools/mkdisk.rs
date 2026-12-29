@@ -1,5 +1,5 @@
 //! Runs on the host: mkdisk IMAGE FILE... creates the disk image if it is missing and copies the
-//! files into it. Other files already on the disk stay.
+//! files into it, programs into its folder /bin. Other files already on the disk stay.
 
 use std::env;
 use std::fs::{self as host, File};
@@ -12,6 +12,8 @@ mod fs;
 
 /// An image at least grows to this size. It is sparse: only what is written takes space.
 const DEFAULT_SIZE: u64 = 1 << 30;
+
+const ELF: &[u8] = b"\x7fELF";
 
 #[repr(align(8))]
 struct Buffer(fs::Block);
@@ -66,13 +68,28 @@ fn main() {
         let name = Path::new(&path).file_name().unwrap().to_str().unwrap();
         files.push((name.as_bytes().to_vec(), host::read(&path).unwrap()));
     }
+    let root = fs::Name::ROOT;
+    let bin = fs::Name::new(&root, b"bin").unwrap();
+    if !disk.has_folder(&bin).unwrap() {
+        disk.make_folder(&bin).unwrap_or_else(|e| panic!("bin: {}", e.text()));
+    }
     for (name, data) in files {
+        let is_program = data.starts_with(ELF);
         let fill = |offset: usize, part: &mut [u8]| {
             part.copy_from_slice(&data[offset..offset + part.len()]);
             Some(())
         };
-        disk.write(&name, data.len(), fill)
+        fs::Name::new(if is_program { &bin } else { &root }, &name)
+            .and_then(|name| disk.write(&name, data.len(), fill))
             .unwrap_or_else(|e| panic!("{}: {}", String::from_utf8_lossy(&name), e.text()));
+        // Programs used to be in the root. A file of the user's with the same name stays.
+        let old = fs::Name::new(&root, &name).unwrap();
+        if is_program
+            && let Ok(file) = disk.open(&old)
+            && disk.data(file, 0).unwrap().starts_with(ELF)
+        {
+            disk.remove(&old).unwrap();
+        }
     }
 }
 

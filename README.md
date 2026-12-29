@@ -1,6 +1,6 @@
 # 2tinyOS
 
-Rust ile sıfırdan yazılmış, çok küçük bir RISC-V işletim sistemi. Açılış dosyası **7.548 bayt**
+Rust ile sıfırdan yazılmış, çok küçük bir RISC-V işletim sistemi. Açılış dosyası **11.020 bayt**
 (Rust 1.101 ile) ve dış kütüphane kullanmıyor. QEMU'da çalışır; gerçek donanımda denenmedi.
 
 Bu boyutun içinde şunlar var:
@@ -39,23 +39,49 @@ Kapatmak için `shutdown` yaz. Sistem takılırsa `Ctrl-A`, ardından `X`.
 
 ## Komutlar
 
+Kabuğun kendi komutları:
+
 | Komut | Ne yapar |
 |---|---|
-| `ls`, `cat <ad>`, `write <ad> <yazı>`, `rm <ad>`, `mv <ad> <yeni ad>` | Dosyalar |
-| `cp <ad> <yeni ad>`, `head <ad> [satır]`, `grep <yazı> <ad>`, `wc <ad>`, `hex <ad>` | Dosyalar (diskteki programlar) |
-| `clear`, `sleep <saniye>` | Ekranı temizler, bekler (diskteki programlar) |
-| `<program> [parametre] [&]` | Diskteki programı çalıştırır; `&` arka planda başlatır |
+| `cd [klasör]`, `pwd` | Klasör değiştirir, yeri gösterir |
+| `write <ad> <yazı>` | Dosyaya yazar; yazıda `\|` ve `>` de olabilir |
+| `a \| b` | `a` programının çıktısını `b` programına verir: `cat not.txt \| grep elma \| wc -l` |
+| `a > ad`, `a >> ad`, `a < ad` | Çıktıyı dosyaya yazar, dosyanın sonuna ekler, girdiyi dosyadan alır |
+| `<program> [parametre] [&]` | Programı çalıştırır (önce bulunduğun klasöre, sonra `/bin` klasörüne bakar); `&` arka planda başlatır |
 | `Ctrl-C` | Çalışan programı durdurur |
 | `ps`, `kill <no>` | Görevleri listeler, birini durdurur |
-| `echo`, `mem`, `uptime`, `help`, `shutdown` | Diğerleri |
+| `mem`, `uptime`, `shutdown` | Diğerleri |
 
-Diskteki diğer programlar: `edit` (metin düzenleyici), `web` (`web example.com` ile internetten sayfa
-indirir), `arp` (ağ geçidine ulaşıp ulaşamadığını denetler),
-`hello`, `primes`, `loop` ve çekirdek belleğine ulaşmaya çalışıp durdurulan `hack`.
+`/bin` içindeki programlar. `help` hepsini listeler, `help <program>` ne yaptığını, `<program> --help` seçeneklerini gösterir. Tek harfli seçenekler birleşebilir
+(`ls -la`), boşluk içeren yazı tırnağa alınır (`grep "iki kelime" not.txt`).
+
+| Program | Seçenekler |
+|---|---|
+| `ls` | `-l -a -h -S -r -R -d`; tarih, sahip ve izin yok, çünkü dosya sistemi bunları tutmaz |
+| `cp`, `mv`, `rm` | `cp -r -n -v`, `mv -n -v`, `rm -r -f -i -v`; `rm -r` içindekileri sormadan siler |
+| `mkdir`, `rmdir`, `touch` | `mkdir -p -v`, `rmdir -v`, `touch -c` |
+| `find`, `du` | `find <klasör> -name "*.txt" -iname -type f -maxdepth -size +10k`, `du -s -a -h` |
+| `echo`, `tee`, `yes` | `echo -n -e`, `tee -a` |
+| `cat`, `less`, `head`, `tail` | `cat -n -b -s -E`, `less -N`, `head -n -c -q`, `tail -n -n +3 -c -q` |
+| `grep` | `-i -v -n -c -w -x -o -l -L -r -h -H -E -F -m -A -B -C -e` |
+| `sed` | `-n -E -i -e`; `s/desen/yeni/gip2`, `d`, `p`, `q`, `=`, `a`, `i`, `c`; adresler `3`, `2,5`, `$`, `/desen/`, `!` |
+| `sort`, `uniq` | `sort -n -r -u -f -b -s -c -k -t -o`, `uniq -c -d -u -i` |
+| `cut`, `tr`, `paste`, `fold` | `cut -f -d -c -b -s`, `tr -c -d -s` (borusuz kullanımda son parametre dosyadır), `paste -d -s`, `fold -w -s` |
+| `diff`, `cmp`, `comm` | `diff -u -q -i -w`, `cmp -l`, `comm -1 -2 -3` |
+| `wc`, `nl`, `tac`, `rev`, `strings`, `hex` | `wc -l -w -m -c`, `nl -b -w -s -v`, `strings -n`, `hex -s -n` |
+| `base64`, `sha256sum` | `base64 -d -w`, `sha256sum -c` |
+| `file`, `stat`, `tree`, `which`, `df` | `file -b`, `tree -a -d -L`, `df -h` |
+| `join`, `split`, `shuf`, `column`, `fmt`, `expand`, `truncate` | `join -t`, `split -l -b`, `shuf -n -i -e`, `column -s`, `fmt -w`, `expand -t`, `truncate -s` |
+| `date`, `cal`, `uname` | `date '+%d.%m.%Y %H:%M'`, `cal 12 2026`, `uname -a` |
+| `printf`, `basename`, `dirname`, `od`, `md5sum` | `printf '%-5s %03d\n' elma 7`, `od -A -t -c -j -N`, `md5sum -c` |
+| `seq`, `expr`, `factor`, `sleep`, `clear` | `seq -w -s`, `expr "2 * (3 + 4) < 20"`, `sleep 0.5`, `sleep 3m` |
+| `edit`, `web`, `arp` | Metin düzenleyici, `web example.com` ile sayfa indirme, ağ geçidi denetimi |
+
+Denemeler için: `hello`, `primes`, `loop` ve çekirdek belleğine ulaşmaya çalışıp durdurulan `hack`.
 
 ## Yeni program eklemek
 
-`user/` klasörüne bir `.rs` dosyası koy; `./run.sh` onu derleyip diske ekler:
+`user/` klasörüne bir `.rs` dosyası koy; `./run.sh` onu derleyip diskteki `/bin` klasörüne ekler:
 
 ```rust
 #![no_std]
@@ -68,7 +94,7 @@ fn main(args: &str) {
 }
 ```
 
-Programların kullanabildiği her şey `user/sys.rs` içinde. Diskte aynı adlı bir dosya varsa üstüne yazılır.
+Programların kullanabildiği her şey `user/sys.rs` içinde. `/bin` içinde aynı adlı bir dosya varsa üstüne yazılır.
 
 ## Kodun düzeni
 
@@ -81,11 +107,12 @@ Programların kullanabildiği her şey `user/sys.rs` içinde. Diskte aynı adlı
 | `src/virtio.rs` | Disk ve ağ sürücülerinin ortak kısmı |
 | `src/disk.rs`, `src/fs.rs`, `src/storage.rs` | Disk ve dosya sistemi |
 | `src/net.rs` | Ağ sürücüsü |
+| `src/pipe.rs` | Borular |
 | `src/shell.rs`, `src/keyboard.rs`, `src/sbi.rs` | Komut satırı, klavye ve ekran |
 | `src/builtins.rs` | Derleyicinin çağırdığı küçük bellek fonksiyonları |
 | `src/selftest.rs` | Yalnızca testlerdeki `crash` komutu |
 | `user/` | Kullanıcı programları |
-| `boot/`, `tools/squash.rs`, `build-img.sh` | Çekirdeği (yaklaşık 13 KB) sıkıştırıp kendi kendini açan dosyaya çevirir |
+| `boot/`, `tools/squash.rs`, `build-img.sh` | Çekirdeği (yaklaşık 22 KB) sıkıştırıp kendi kendini açan dosyaya çevirir |
 | `tools/mkdisk.rs` | Programları disk dosyasına koyan araç (Mac'te çalışır) |
 
 ## Test
@@ -101,9 +128,12 @@ dosyasına dokunmaz.
 
 - Dosya sayısını ve boyutunu disk, görev sayısını ve program boyutunu bellek sınırlar. Bir görev en az
   yaklaşık 36 KB kaplar.
-- Dosya adı en fazla 112 bayt, komut satırı 4 KB; klasör yok. Bir dosya diskte tek parça durur, bu yüzden
+- Dosya adı, klasörleriyle birlikte en fazla 112 bayt, komut satırı 4 KB. Bir dosya diskte tek parça durur, bu yüzden
   aralıksız o kadar boş yer gerekir.
 - Çekirdeğin kendisi tek kilit kullanır: programlar aynı anda çalışır, ama sistem çağrıları sırayla yapılır.
+- `head` dışındaki araçlar borudan gelen her şeyi okuyup sonra çalışır, bu yüzden veri belleğe sığmalıdır.
+  Düzenli ifadelerde
+  `\1` gibi geri başvuru desende kullanılamaz, `sed`in yeni yazısında kullanılabilir.
 - Programlar ondalıklı sayı kullanamaz.
 - TCP/IP çekirdekte değil, `web` programının içinde. Şifreleme (https) yok. Programlar ağı aynı anda
   kullanabilir; her program gelen bütün paketleri görür ve ham paket gönderebilir.

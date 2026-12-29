@@ -31,7 +31,7 @@ const MAX_REQUEST: usize = 1460;
 
 fn main(args: &str) {
     if let Err(error) = fetch(args) {
-        println!("{error}");
+        eprintln!("{error}");
     }
 }
 

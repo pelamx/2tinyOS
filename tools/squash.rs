@@ -3,7 +3,7 @@ use std::{env, fs};
 include!("../boot/model.rs");
 
 /// Where the kernel is linked to run (linker.ld).
-const BASE: usize = 0x8020_2000;
+const BASE: usize = 0x8020_3000;
 
 /// The kernel's bytes as they lie in memory.
 fn flat(e: &[u8]) -> Vec<u8> {

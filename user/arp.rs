@@ -19,8 +19,8 @@ const REQUEST: [u8; 10] = [
 fn main(_args: &str) {
     match ask() {
         Ok(Some([a, b, c, d, e, f])) => println!("ağ geçidi: {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}"),
-        Ok(None) => println!("yanıt yok"),
-        Err(error) => println!("{}", error.text()),
+        Ok(None) => eprintln!("yanıt yok"),
+        Err(error) => eprintln!("{}", error.text()),
     }
 }
 

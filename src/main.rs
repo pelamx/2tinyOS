@@ -8,6 +8,7 @@ mod fs;
 mod keyboard;
 mod mem;
 mod net;
+mod pipe;
 mod program;
 mod sbi;
 #[cfg(feature = "selftest")]
