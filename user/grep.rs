@@ -14,11 +14,11 @@ use sys::{Options, Out};
 const USAGE: &str = "grep [seçenekler] <desen> <ad>...
   -i büyük/küçük harf ayırmaz  -v uymayan satırlar  -n satır no  -c yalnızca sayı
   -w tam kelime  -x tam satır  -o yalnızca uyan kısım  -l uyan dosyalar  -L uymayan dosyalar
-  -r klasörlerin içi  -h/-H dosya adı yok/var  -E genişletilmiş desen  -F düz yazı  -m <n> en fazla
+  -r klasörlerin içi  -h/-H dosya adı yok/var  -E genişletilmiş desen  -F düz yazı  -m <n> en fazla  -q yazmaz, yalnızca $? değişir
   -A/-B/-C <n> sonraki/önceki/iki yandaki satırlar  -e <desen>";
 
 fn main(args: &str) {
-    let mut options = Options::new(args, "ivncwxolLhHrREFm:A:B:C:e:", 1, USAGE);
+    let mut options = Options::new(args, "ivncwxolLhHrREFqsm:A:B:C:e:", 1, USAGE);
     let is_recursive = options.has('r') || options.has('R');
     let pattern = match options.value('e') {
         Some(pattern) => pattern.into(),
@@ -53,10 +53,11 @@ fn main(args: &str) {
 
     let mut out = Out::default();
     let mut was_shown = false;
+    let mut has_match = false;
     for (name, data) in options.files() {
         let lines: Vec<&[u8]> = sys::lines(data).collect();
         let is_binary = data.contains(&0);
-        let is_quiet = options.has('c') || options.has('l') || options.has('L');
+        let is_quiet = options.has('c') || options.has('l') || options.has('L') || options.has('q');
         let mut count = 0;
         // The first line that was not printed yet, and how many lines after a match are still due.
         let (mut next, mut due) = (0, 0);
@@ -103,6 +104,10 @@ fn main(args: &str) {
                 (next, due) = (i + 1, due - 1);
             }
         }
+        has_match |= count > 0;
+        if options.has('q') {
+            continue;
+        }
         if options.has('l') || options.has('L') {
             if (count > 0) == options.has('l') {
                 out.line(name.as_bytes());
@@ -115,5 +120,8 @@ fn main(args: &str) {
         } else if is_binary && count > 0 {
             let _ = writeln!(out, "{name}: metin olmayan dosya uyuyor");
         }
+    }
+    if !has_match {
+        sys::set_status(1);
     }
 }

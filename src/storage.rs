@@ -1,4 +1,4 @@
-//! The mounted disk, shared by the shell and the system calls.
+//! The mounted disk.
 
 use crate::disk::Disk;
 use crate::fs::{Error, Fs};

@@ -2,8 +2,6 @@
 
 use core::arch::asm;
 
-use crate::pipe;
-
 fn call(extension: usize, function: usize, arg0: usize, arg1: usize) -> isize {
     let ret: isize;
     // SAFETY: SBI preserves every register except a0 and a1.
@@ -20,9 +18,7 @@ fn call(extension: usize, function: usize, arg0: usize, arg1: usize) -> isize {
 }
 
 pub fn put_byte(byte: u8) {
-    if !pipe::catch(byte) {
-        call(0x01, 0, byte as usize, 0);
-    }
+    call(0x01, 0, byte as usize, 0);
 }
 
 /// Returns a typed key, if there is one.

@@ -117,6 +117,7 @@ pub enum Error {
     NotEmpty,
     InUse,
     NoMemory,
+    NotProgram,
 }
 
 impl Error {
@@ -136,6 +137,7 @@ impl Error {
             Error::NotEmpty => "klasör boş değil",
             Error::InUse => "içinde bulunduğun klasör",
             Error::NoMemory => "bellek dolu",
+            Error::NotProgram => "yüklenemedi: dosya bozuk ya da bellek dolu",
         }
     }
 
@@ -148,7 +150,7 @@ impl Error {
         use Error::*;
         let all = [
             NotFound, BadName, TooBig, Full, Disk, NoDisk, BadAddress, NoNetwork, IsFolder, NoFolder, Exists, NotEmpty,
-            InUse, NoMemory,
+            InUse, NoMemory, NotProgram,
         ];
         all.into_iter().find(|error| error.code() == code).unwrap_or(Disk)
     }

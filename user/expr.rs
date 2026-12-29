@@ -9,10 +9,14 @@ fn main(args: &str) {
         return eprintln!("kullanım: expr <işlem>, örneğin 2 * (3 + 4); işlemler: + - * / % < <= = != >= >");
     }
     // Quotes and backslashes keep the shell from taking * ( < and > for itself.
-    let args = sys::words(args).join(" ").replace('\\', "");
+    let args = sys::words(args).join(" ");
     let mut rest = Rest(args.as_bytes());
     match (rest.comparison(), rest.peek()) {
-        (Some(value), None) => println!("{value}"),
+        (Some(value), None) => {
+            println!("{value}");
+            // As everywhere: if expr ... takes 0 for no.
+            sys::set_status((value == 0) as usize);
+        }
         _ => eprintln!("hesaplanamadı"),
     }
 }

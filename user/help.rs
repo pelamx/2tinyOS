@@ -15,6 +15,8 @@ const GROUPS: [(&str, &[Command]); 8] = [
         ("cd", "klasör değiştirir: cd belge, cd .., cd"),
         ("pwd", "bulunduğun klasörü yazar"),
         ("write", "dosyaya tek satır yazar: write not.txt merhaba"),
+        ("sh", "betik çalıştırır: sh betik.sh; dili için README'ye bak"),
+        ("xargs", "gelen adları komuta parametre yapar: ls | xargs wc"),
         ("ps", "çalışan görevleri listeler"),
         ("kill", "bir görevi durdurur: kill 3"),
         ("mem", "boş belleği yazar"),
@@ -111,6 +113,10 @@ const TIPS: &str = "
   a | b     Boru: a programının çıktısını b programına verir
   a > ad    çıktıyı dosyaya yazar (>> sonuna ekler, < dosyadan okur)
   a &       arka planda çalıştırır
+  a && b    b yalnızca a başarılıysa çalışır (a || b: başarısızsa, a; b: her durumda)
+  *.txt     adı .txt ile biten bütün dosyalar
+  X=5       değişken; echo $X ile okunur
+  Tab       adı tamamlar, yukarı ok önceki komutu getirir
   Ctrl-C    çalışan programı durdurur
 
   help ls   komutun ne yaptığı     ls --help   bütün seçenekleri

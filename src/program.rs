@@ -1,10 +1,30 @@
-//! The ELF loader for user programs.
+//! Starts user programs; the ELF loader.
 
 use core::{mem, slice};
 
 use crate::disk::Disk;
-use crate::fs::{File, Fs};
+use crate::fs::{Error, File, Fs, Name};
 use crate::mem::{AddressSpace, MEMORY_START, PAGE_SIZE, W, X};
+use crate::pipe::Pipe;
+use crate::{storage, task};
+
+/// Looks for the program in the folder and then in /bin, starts it and returns its number.
+pub fn start(folder: &Name, name: &[u8], args: &[u8], pipes: [*mut Pipe; 2], job: usize) -> Result<usize, Error> {
+    let loaded = storage::with(|fs| {
+        let mut path = Name::new(folder, name)?;
+        let file = match fs.open(&path) {
+            Err(Error::NotFound | Error::IsFolder) if !name.contains(&b'/') => {
+                path = Name::new(&Name::new(folder, b"/bin")?, name)?;
+                fs.open(&path)
+            }
+            result => result,
+        }?;
+        Ok(load(fs, file, args).map(|program| (path, program)))
+    })?;
+    loaded
+        .and_then(|(path, program)| task::spawn_user(&path, folder, program, args.len(), pipes, job))
+        .ok_or(Error::NotProgram)
+}
 
 #[repr(C)]
 struct Header {
@@ -32,7 +52,7 @@ const LOAD: u32 = 1;
 
 /// Copies a program into a new address space and returns it with the entry address.
 /// None means a malformed file or full memory.
-pub fn load(fs: &mut Fs<Disk>, file: File, args: &[u8]) -> Option<(AddressSpace, usize)> {
+fn load(fs: &mut Fs<Disk>, file: File, args: &[u8]) -> Option<(AddressSpace, usize)> {
     // SAFETY: every bit pattern is a valid Header.
     let header: Header = unsafe { read(fs, file, 0)? };
     if header.magic != *b"\x7fELF" {

@@ -1,8 +1,11 @@
 //! System calls: number in a7, arguments in a0 to a3, result in a0. Negative results are errors.
 
+use core::ptr;
+
 use crate::fs::{Error, NAME_SIZE, Name};
 use crate::trap::Frame;
-use crate::{keyboard, mem, net, print, random, storage, task};
+use crate::pipe::Pipe;
+use crate::{keyboard, mem, net, print, program, random, sbi, storage, task};
 
 // Numbers match user/sys.rs.
 const EXIT: usize = 0;
@@ -23,6 +26,19 @@ const DISK_SIZE: usize = 14;
 const READ_INPUT: usize = 15;
 const PIPES: usize = 16;
 const RANDOM: usize = 17;
+const PIPE: usize = 18;
+const CLOSE: usize = 19;
+const SPAWN: usize = 20;
+const WAIT: usize = 21;
+const FOREGROUND: usize = 22;
+const KILL: usize = 23;
+const FILL: usize = 24;
+const SAVE: usize = 25;
+const CHANGE_FOLDER: usize = 26;
+const GET_FOLDER: usize = 27;
+const TASKS: usize = 28;
+const MEMORY: usize = 29;
+const SHUTDOWN: usize = 30;
 
 /// Returns the registers to continue with.
 pub fn handle(frame: *mut Frame) -> *mut Frame {
@@ -31,15 +47,17 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
     let (a0, a1, a2, a3) = (reg(10), reg(11), reg(12), reg(13));
     let result = match reg(17) {
         EXIT => {
-            task::exit_current();
+            task::exit_current(a0 as u8);
             return task::schedule();
         }
-        // a2 is 1 for messages that belong on the screen even if there is a pipe.
-        WRITE => match task::pipes().1.filter(|_| a2 == 0) {
+        // a2 is 0 for the output, 1 for messages that belong on the screen even if there is a pipe, or the
+        // writer's end of a pipe the program made.
+        WRITE => match pipe(if a2 == 0 { 1 } else { a2 }).filter(|_| a2 != 1) {
+            None if a2 > 1 => Err(Error::BadAddress),
             None => task::print_user(a0, a1, None).map(|()| a1).ok_or(Error::BadAddress),
             // Nobody will read it, so the program is done.
-            Some(pipe) if !pipe.has_reader => {
-                task::exit_current();
+            Some(pipe) if pipe.readers == 0 => {
+                task::exit_current(0);
                 return task::schedule();
             }
             Some(pipe) if pipe.len >= pipe.limit => {
@@ -52,16 +70,16 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                 let result = task::print_user(a0, len, Some(&mut *pipe));
                 if pipe.is_broken {
                     print!(Error::NoMemory.text(), "\n");
-                    task::exit_current();
+                    task::exit_current(task::KILLED);
                     return task::schedule();
                 }
                 result.map(|()| len).ok_or(Error::BadAddress)
             }
         },
-        // Returns 0 at the end of the input.
-        READ_INPUT => match task::pipes().0 {
+        // a2 is 0 for the input or the reader's end of a pipe. Returns 0 at the end.
+        READ_INPUT => match pipe(a2) {
             None => Err(Error::NotFound),
-            Some(pipe) if pipe.len == 0 && pipe.has_writer => {
+            Some(pipe) if pipe.len == 0 && pipe.writers > 0 => {
                 task::set_sleep(1);
                 return task::schedule();
             }
@@ -73,13 +91,60 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                     .ok_or(Error::BadAddress)
             }
         },
-        PIPES => Ok(task::pipes().0.is_some() as usize | (task::pipes().1.is_some() as usize) << 1),
+        PIPES => Ok(pipe(0).is_some() as usize | (pipe(1).is_some() as usize) << 1),
+        // Returns the place of the reader's end; the writer's is the next one. 0 is no limit.
+        PIPE => task::add_pipe(if a0 == 0 { usize::MAX } else { a0 }).ok_or(Error::NoMemory),
+        CLOSE => {
+            task::close_pipe(a0);
+            Ok(0)
+        }
+        // a2 has the ends for the input and, times 256, the output.
+        SPAWN => spawn(a0, a1, [a2 & 255, a2 >> 8], a3),
+        // Returns the exit status.
+        WAIT if task::is_alive(a0) => {
+            task::set_sleep(1);
+            return task::schedule();
+        }
+        WAIT => Ok(task::status(a0) as usize),
+        FOREGROUND => {
+            task::set_foreground(a0);
+            Ok(0)
+        }
+        KILL => task::kill(a0).then_some(0).ok_or(Error::NotFound),
+        CHANGE_FOLDER => path(a0, a1).and_then(|name| {
+            storage::with(|fs| fs.has_folder(&name))?.then_some(()).ok_or(Error::NoFolder)?;
+            *task::folder() = name;
+            Ok(0)
+        }),
+        GET_FOLDER => {
+            let name = task::folder().file();
+            let fits = name.len() <= a1;
+            fits.then(|| task::copy_to_user(a0, name)).flatten().map(|()| name.len()).ok_or(Error::BadAddress)
+        }
+        TASKS => {
+            let (mut done, mut last) = (0, 0);
+            loop {
+                let Some((id, entry)) = task::next_entry(last) else { break Ok(done) };
+                if done + entry.len() > a1 {
+                    break Err(Error::TooBig);
+                }
+                if a0.checked_add(done).and_then(|to| task::copy_to_user(to, &entry)).is_none() {
+                    break Err(Error::BadAddress);
+                }
+                done += entry.len();
+                last = id;
+            }
+        }
+        MEMORY => Ok(mem::free_kb()),
+        SHUTDOWN => sbi::shutdown(),
         SLEEP => {
             finish(frame, 0);
             task::set_sleep(a0 as u64);
             return task::schedule();
         }
         READ_KEY if !task::is_foreground() => Err(Error::NotFound),
+        // Only asks whether the key in a0 was pressed.
+        READ_KEY if a0 != 0 => Ok(keyboard::skip_past(a0 as u8) as usize),
         READ_KEY => match keyboard::pop() {
             Some(byte) => Ok(byte as usize),
             None => {
@@ -88,7 +153,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                 return task::schedule();
             }
         },
-        number @ (READ_FILE | WRITE_FILE | LIST..=RENAME) => file_call(number, a0, a1, a2, a3),
+        number @ (READ_FILE | WRITE_FILE | LIST..=RENAME | FILL | SAVE) => file_call(number, a0, a1, a2, a3),
         number @ (SEND_FRAME | RECEIVE_FRAME | NET_ADDRESS) => net_call(number, a0, a1),
         TIME => Ok(mem::clock()),
         // Returns how many bytes it wrote, which can be fewer than asked for.
@@ -99,6 +164,38 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
     };
     finish(frame, result.map_or_else(|error| error.code(), |value| value as isize));
     frame
+}
+
+/// One of the program's ends of pipes.
+fn pipe(place: usize) -> Option<&'static mut Pipe> {
+    // SAFETY: a pipe exists as long as a task has one of its ends, and callers keep no reference.
+    unsafe { task::pipe(place).as_mut() }
+}
+
+/// The program's memory at `start` has the name of the new one and its arguments, with zeros between.
+fn spawn(start: usize, len: usize, pipes: [usize; 2], job: usize) -> Result<usize, Error> {
+    // The stack for system calls is too small for this.
+    let page = mem::alloc().ok_or(Error::NoMemory)?;
+    // SAFETY: a page is that many bytes, and every value is valid for them.
+    let bytes = unsafe { &mut *ptr::from_mut(page).cast::<[u8; mem::PAGE_SIZE]>() };
+    let result = match bytes.get_mut(..len) {
+        Some(bytes) => spawn_from(bytes, start, pipes, job),
+        None => Err(Error::TooBig),
+    };
+    mem::free(page);
+    result
+}
+
+fn spawn_from(buf: &mut [u8], start: usize, pipes: [usize; 2], job: usize) -> Result<usize, Error> {
+    task::copy_from_user(start, buf).ok_or(Error::BadAddress)?;
+    let end = buf.iter().position(|&byte| byte == 0).unwrap_or(buf.len());
+    let args = buf.get(end + 1..).unwrap_or(&[]);
+    #[cfg(feature = "selftest")]
+    if &buf[..end] == b"crash" {
+        crate::selftest::request(args);
+        return Ok(0);
+    }
+    program::start(task::folder(), &buf[..end], args, pipes.map(task::pipe), job)
 }
 
 /// Stores the result and moves past the ecall instruction.
@@ -134,7 +231,7 @@ fn path(start: usize, len: usize) -> Result<Name, Error> {
     Name::new(task::folder(), buf)
 }
 
-/// Refuses to take away the folder the program and usually the shell are in.
+/// Refuses to take away the folder the program is in, and usually the one that started it.
 fn check_unused(name: &Name) -> Result<(), Error> {
     if task::folder().folder().starts_with(name.folder()) { Err(Error::InUse) } else { Ok(()) }
 }
@@ -166,6 +263,26 @@ fn file_call(number: usize, name: usize, name_len: usize, buf: usize, len: usize
                     done += LIST_ENTRY;
                 })?;
                 return result.map(|()| done);
+            }
+            // buf is the place of a pipe's end. FILL copies the file into the pipe, SAVE the pipe to the file.
+            FILL => {
+                let pipe = pipe(buf).ok_or(Error::BadAddress)?;
+                let file = fs.open(name)?;
+                let mut done = 0;
+                while done < file.size {
+                    let data = fs.data(file, done)?;
+                    if !data.iter().all(|&byte| pipe.put(byte)) {
+                        return Err(Error::NoMemory);
+                    }
+                    done += data.len();
+                }
+                return Ok(done);
+            }
+            SAVE => {
+                let pipe = pipe(buf).ok_or(Error::BadAddress)?;
+                let len = pipe.len;
+                let take = |_, data: &mut [u8]| data.iter_mut().try_for_each(|byte| pipe.take().map(|next| *byte = next));
+                return fs.write(name, len, take).map(|()| 0);
             }
             MAKE_FOLDER => return fs.make_folder(name).map(|()| 0),
             // buf says what to remove: 0 a file, 1 an empty folder, 2 a folder with everything in it.

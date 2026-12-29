@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::fmt;
-use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 #[path = "../src/fs.rs"]
 pub mod fs;
@@ -32,6 +32,19 @@ const DISK_SIZE: usize = 14;
 const READ_INPUT: usize = 15;
 const PIPES: usize = 16;
 const RANDOM: usize = 17;
+const PIPE: usize = 18;
+const CLOSE: usize = 19;
+const SPAWN: usize = 20;
+const WAIT: usize = 21;
+const FOREGROUND: usize = 22;
+const KILL: usize = 23;
+const FILL: usize = 24;
+const SAVE: usize = 25;
+const CHANGE_FOLDER: usize = 26;
+const GET_FOLDER: usize = 27;
+const TASKS: usize = 28;
+const MEMORY: usize = 29;
+const SHUTDOWN: usize = 30;
 
 fn syscall(number: usize, args: [usize; 4]) -> Result<usize, Error> {
     let ret: isize;
@@ -49,16 +62,33 @@ fn syscall(number: usize, args: [usize; 4]) -> Result<usize, Error> {
     if ret < 0 { Err(Error::from_code(ret)) } else { Ok(ret as usize) }
 }
 
+/// What the shell gets to see as $?; 0 means that everything went well.
+static STATUS: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_status(status: usize) {
+    STATUS.store(status, Relaxed);
+}
+
 pub fn exit() -> ! {
-    let _ = syscall(EXIT, [0; 4]);
+    let _ = syscall(EXIT, [STATUS.load(Relaxed), 0, 0, 0]);
     unreachable!()
 }
 
 /// Prints on the screen or into a pipe.
-pub fn write(mut bytes: &[u8]) -> Result<(), Error> {
+pub fn write(bytes: &[u8]) -> Result<(), Error> {
+    write_to(OUTPUT, bytes)
+}
+
+/// The ends of pipes that a program starts with. Without a pipe they are the keyboard and the screen.
+pub const INPUT: usize = 0;
+pub const OUTPUT: usize = 1;
+
+/// Prints into the writer's end of a pipe.
+pub fn write_to(pipe: usize, mut bytes: &[u8]) -> Result<(), Error> {
+    let place = if pipe == OUTPUT { 0 } else { pipe };
     while !bytes.is_empty() {
         // A full pipe takes only a part.
-        let done = syscall(WRITE, [bytes.as_ptr().addr(), bytes.len(), 0, 0])?;
+        let done = syscall(WRITE, [bytes.as_ptr().addr(), bytes.len(), place, 0])?;
         bytes = &bytes[done..];
     }
     Ok(())
@@ -66,6 +96,9 @@ pub fn write(mut bytes: &[u8]) -> Result<(), Error> {
 
 /// Prints a message on the screen, even if the output goes into a pipe.
 pub fn write_message(bytes: &[u8]) -> Result<(), Error> {
+    if STATUS.load(Relaxed) == 0 {
+        set_status(1);
+    }
     syscall(WRITE, [bytes.as_ptr().addr(), bytes.len(), 1, 0]).map(|_| ())
 }
 
@@ -77,6 +110,125 @@ pub fn has_input() -> bool {
 /// Whether the output goes into a pipe.
 pub fn has_output() -> bool {
     syscall(PIPES, [0; 4]).is_ok_and(|pipes| pipes & 2 != 0)
+}
+
+/// Reads what is in a pipe, at most as much as fits; 0 bytes at its end.
+pub fn read_from(pipe: usize, buf: &mut [u8]) -> Result<usize, Error> {
+    syscall(READ_INPUT, [buf.as_mut_ptr().addr(), buf.len(), pipe, 0])
+}
+
+/// Makes a pipe and returns the reader's end and the writer's. Writers wait while it has more than
+/// `limit` bytes; 0 is no limit.
+pub fn make_pipe(limit: usize) -> Result<(usize, usize), Error> {
+    syscall(PIPE, [limit, 0, 0, 0]).map(|place| (place, place + 1))
+}
+
+/// Closes an end of a pipe that this program made.
+pub fn close(pipe: usize) {
+    if pipe > OUTPUT {
+        let _ = syscall(CLOSE, [pipe, 0, 0, 0]);
+    }
+}
+
+/// Puts a whole file into a pipe.
+pub fn fill(pipe: usize, name: &str) -> Result<(), Error> {
+    syscall(FILL, [name.as_ptr().addr(), name.len(), pipe, 0]).map(|_| ())
+}
+
+/// Writes everything that is in a pipe to a file.
+pub fn save(pipe: usize, name: &str) -> Result<(), Error> {
+    syscall(SAVE, [name.as_ptr().addr(), name.len(), pipe, 0]).map(|_| ())
+}
+
+/// Starts a program and returns its number. Ctrl-C stops all programs of a job; 0 makes a new one with
+/// the program's number.
+pub fn spawn(words: &[String], input: usize, output: usize, job: usize) -> Result<usize, Error> {
+    let line = words.join("\0");
+    syscall(SPAWN, [line.as_ptr().addr(), line.len(), output << 8 | input, job])
+}
+
+/// The exit status of a program after Ctrl-C. From 128 on, it did not end by itself.
+pub const INTERRUPTED: usize = 130;
+
+/// Waits until a program has ended and returns its exit status.
+pub fn wait(id: usize) -> usize {
+    syscall(WAIT, [id, 0, 0, 0]).unwrap_or(1)
+}
+
+/// Gives a program the keyboard and its job Ctrl-C; 0 takes them back.
+pub fn set_foreground(id: usize) {
+    let _ = syscall(FOREGROUND, [id, 0, 0, 0]);
+}
+
+/// Stops a program and the job that started with it.
+pub fn kill(id: usize) -> Result<(), Error> {
+    syscall(KILL, [id, 0, 0, 0]).map(|_| ())
+}
+
+/// The full path of the folder this program is in.
+pub fn folder() -> String {
+    let mut name = [0; fs::NAME_SIZE];
+    let len = syscall(GET_FOLDER, [name.as_mut_ptr().addr(), name.len(), 0, 0]).unwrap_or(0);
+    alloc::format!("/{}", String::from_utf8_lossy(&name[..len]))
+}
+
+pub fn change_folder(name: &str) -> Result<(), Error> {
+    syscall(CHANGE_FOLDER, [name.as_ptr().addr(), name.len(), 0, 0]).map(|_| ())
+}
+
+/// A running program.
+pub struct Task {
+    pub id: usize,
+    pub cpu_ms: usize,
+    pub name: String,
+}
+
+pub fn tasks() -> Result<Vec<Task>, Error> {
+    let data = read_growing(|buf| syscall(TASKS, [buf.as_mut_ptr().addr(), buf.len(), 0, 0]))?;
+    let number = |bytes: &[u8]| bytes.try_into().map_or(0, usize::from_le_bytes);
+    let tasks = data.chunks_exact(16 + fs::NAME_SIZE).map(|entry| Task {
+        id: number(&entry[..8]),
+        cpu_ms: number(&entry[8..16]),
+        name: padded(&entry[16..]),
+    });
+    Ok(tasks.collect())
+}
+
+/// How much memory is free, in KB.
+pub fn free_memory() -> usize {
+    syscall(MEMORY, [0; 4]).unwrap_or(0)
+}
+
+pub fn shutdown() {
+    let _ = syscall(SHUTDOWN, [0; 4]);
+}
+
+/// Tries bigger buffers until everything fits.
+fn read_growing(read: impl Fn(&mut [u8]) -> Result<usize, Error>) -> Result<Vec<u8>, Error> {
+    let mut data = alloc::vec![0; 4096];
+    loop {
+        match read(&mut data) {
+            Err(Error::TooBig) => {
+                let len = data.len() * 4;
+                data = alloc::vec![0; len];
+            }
+            Err(error) => return Err(error),
+            Ok(len) => {
+                data.truncate(len);
+                return Ok(data);
+            }
+        }
+    }
+}
+
+/// Reads a file into memory that can be given back, for programs that run for long.
+pub fn read_vec(name: &str) -> Result<Vec<u8>, Error> {
+    read_growing(|buf| read_file(name, buf))
+}
+
+/// A name with zeros after it.
+fn padded(name: &[u8]) -> String {
+    String::from_utf8_lossy(name.split(|&byte| byte == 0).next().unwrap_or(b"")).into()
 }
 
 /// Reads the input until it ends or is enough.
@@ -108,6 +260,11 @@ pub fn memory() -> &'static mut [u8] {
 
 pub fn sleep_ms(ms: usize) {
     let _ = syscall(SLEEP, [ms, 0, 0, 0]);
+}
+
+/// Whether this key was pressed already. Keys after it stay for read_key.
+pub fn was_pressed(key: u8) -> bool {
+    syscall(READ_KEY, [key as usize, 0, 0, 0]) == Ok(1)
 }
 
 /// Waits for a key. None means this program runs in the background and gets no keys.
@@ -162,16 +319,12 @@ pub struct Entry {
 /// Everything in a folder and the folders inside it, sorted by name.
 pub fn list(folder: &str) -> Result<Vec<Entry>, Error> {
     const SIZE: usize = fs::NAME_SIZE + 8;
-    let start = heap::TOP.load(Relaxed);
-    // SAFETY: as in read; the top stays, so the copies below must not be made while this is in use.
-    let free = unsafe { core::slice::from_raw_parts_mut(start as *mut u8, heap::END - start) };
-    let args = [folder.as_ptr().addr(), folder.len(), free.as_mut_ptr().addr(), free.len()];
-    let size = syscall(LIST, args)?;
-    heap::TOP.store((start + size).next_multiple_of(4096), Relaxed);
-    let entries = free[..size].chunks_exact(SIZE).map(|entry| {
+    let data = read_growing(|buf| {
+        syscall(LIST, [folder.as_ptr().addr(), folder.len(), buf.as_mut_ptr().addr(), buf.len()])
+    })?;
+    let entries = data.chunks_exact(SIZE).map(|entry| {
         let (name, size) = entry.split_at(fs::NAME_SIZE);
-        let name = name.split(|&byte| byte == 0).next().unwrap_or(b"");
-        Entry { name: String::from_utf8_lossy(name).into(), size: size.try_into().map_or(0, usize::from_le_bytes) }
+        Entry { name: padded(name), size: size.try_into().map_or(0, usize::from_le_bytes) }
     });
     let mut entries: Vec<Entry> = entries.collect();
     entries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -246,33 +399,10 @@ pub fn human(size: usize) -> String {
     unreachable!()
 }
 
-/// Splits the arguments at spaces. Quotes of both kinds and a backslash keep a space, and a backslash also | < and >; other
-/// backslashes stay, because grep, sed and tr use them.
+/// The arguments; the shell has already taken care of quotes. They arrive with zeros between them.
 pub fn words(args: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut word: Option<String> = None;
-    let mut quote = None;
-    let mut chars = args.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            _ if quote == Some(c) => quote = None,
-            '\'' | '"' if quote.is_none() => {
-                quote = Some(c);
-                word.get_or_insert_default();
-            }
-            ' ' if quote.is_none() => words.extend(word.take()),
-            '\\' if quote.is_none() && matches!(chars.peek(), Some(' ' | '\'' | '"' | '|' | '<' | '>')) => {
-                word.get_or_insert_default().extend(chars.next());
-            }
-            _ => word.get_or_insert_default().push(c),
-        }
-    }
-    if quote.is_some() {
-        crate::eprintln!("tırnak kapanmamış");
-        exit()
-    }
-    words.extend(word);
-    words
+    // shortcut: a single empty argument looks like none; send a count too when that matters
+    if args.is_empty() { Vec::new() } else { args.split('\0').map(String::from).collect() }
 }
 
 /// The arguments, taken apart like most Unix programs do.
@@ -461,6 +591,14 @@ pub fn write_file(name: &str, data: &[u8]) -> Result<(), Error> {
 /// The date and time in seconds since 1970, in the time zone of the computer QEMU runs on.
 pub fn time() -> Option<usize> {
     syscall(TIME, [0; 4]).ok()
+}
+
+/// How long the system has been running.
+pub fn uptime_ms() -> usize {
+    let ticks: usize;
+    // SAFETY: only reads the clock, which has 10 MHz on QEMU.
+    unsafe { asm!("rdtime {}", out(reg) ticks) };
+    ticks / 10_000
 }
 
 /// The size of the disk in bytes.

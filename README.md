@@ -1,18 +1,17 @@
 # 2tinyOS
 
-Rust ile sıfırdan yazılmış, çok küçük bir RISC-V işletim sistemi. Açılış dosyası **12.194 bayt**
+Rust ile sıfırdan yazılmış, çok küçük bir RISC-V işletim sistemi. Açılış dosyası **9.964 bayt**
 (Rust 1.101 ile) ve dış kütüphane kullanmıyor. QEMU'da çalışır; gerçek donanımda denenmedi.
 
 Bu boyutun içinde şunlar var:
 
-- komut satırı
 - zamanlayıcıyla bölünen, bütün işlemci çekirdeklerinde aynı anda çalışan programlar
 - sayfa tabloları: her program kendi belleğinde, çekirdekten yalıtılmış çalışır
 - ELF yükleyici ve sistem çağrıları
 - virtio disk sürücüsü ve basit bir dosya sistemi
 - virtio ağ ve rastgele sayı sürücüleri
 
-QEMU ile gelen OpenSBI firmware'i ve diskteki programlar bu boyuta dahil değil.
+QEMU ile gelen OpenSBI firmware'i ve diskteki programlar (komut satırı `sh` de bunlardan biri) bu boyuta dahil değil.
 
 ## Çalıştırma
 
@@ -48,23 +47,43 @@ Kabuğun kendi komutları:
 | `a \| b` | `a` programının çıktısını `b` programına verir: `cat not.txt \| grep elma \| wc -l` |
 | `a > ad`, `a >> ad`, `a < ad` | Çıktıyı dosyaya yazar, dosyanın sonuna ekler, girdiyi dosyadan alır |
 | `<program> [parametre] [&]` | Programı çalıştırır (önce bulunduğun klasöre, sonra `/bin` klasörüne bakar); `&` arka planda başlatır |
-| `Ctrl-C` | Çalışan programı durdurur |
+| `a && b`, `a \|\| b`, `a; b` | `b` yalnızca `a` başarılıysa, başarısızsa, her durumda çalışır |
+| `*.txt`, `?`, `[a-c]` | Adı uyan bütün dosyalar: `rm *.txt` |
+| `Tab` | Komut ya da dosya adını tamamlar; birden çok olasılık varsa listeler |
+| `Ctrl-C` | Çalışan programı, döngüyü ya da yazılan satırı durdurur |
 | `↑` `↓` `←` `→`, `Home`, `End`, `Delete` | Önceki komutları getirir, satırın içinde gezer ve düzeltir; geçmiş kapanınca silinir |
-| `ps`, `kill <no>` | Görevleri listeler, birini durdurur |
-| `mem`, `uptime`, `shutdown` | Diğerleri |
+
+Betik, içinde komutlar olan bir metin dosyasıdır; `sh betik` ya da `./betik` ile çalışır:
+
+```sh
+# Kullanım: ./say klasör
+if [ ! -d "$1" ]; then echo "klasör yok: $1"; exit 1; fi
+toplam=0
+for dosya in "$1"/*.txt; do
+    satir=$(wc -l < "$dosya")
+    toplam=$((toplam + satir))
+done
+echo "$toplam satır"
+```
+
+Dili öbür Unix kabuklarınınkidir: değişkenler (`$ad`, `${ad:-yoksa}`, `$1`, `$#`, `"$@"`, `$?`), `$(komut)`, `$((hesap))`,
+`if`, `while`, `until`, `for`, `case`, fonksiyonlar, `test`, `read`, `set`, `shift`, `break`, `continue`, `return`, `exit`, `. dosya`.
+Olmayanlar: `( )` alt kabuğu, `<<`, `2>` (hata yazıları hep ekrana gider), `set -e`, `ad=değer komut`.
 
 `/bin` içindeki programlar. `help` hepsini listeler, `help <program>` ne yaptığını, `<program> --help` seçeneklerini gösterir. Tek harfli seçenekler birleşebilir
 (`ls -la`), boşluk içeren yazı tırnağa alınır (`grep "iki kelime" not.txt`).
 
 | Program | Seçenekler |
 |---|---|
+| `sh`, `xargs` | `sh betik [parametre...]`, `sh -c "komutlar"`, `ls \| xargs -n 1 wc` |
+| `ps`, `kill`, `mem`, `uptime`, `shutdown` | Görevleri listeler, `kill <no>` birini durdurur, boş bellek, açık kalma süresi, kapatma |
 | `ls` | `-l -a -h -S -r -R -d`; tarih, sahip ve izin yok, çünkü dosya sistemi bunları tutmaz |
 | `cp`, `mv`, `rm` | `cp -r -n -v`, `mv -n -v`, `rm -r -f -i -v`; `rm -r` içindekileri sormadan siler |
 | `mkdir`, `rmdir`, `touch` | `mkdir -p -v`, `rmdir -v`, `touch -c` |
 | `find`, `du` | `find <klasör> -name "*.txt" -iname -type f -maxdepth -size +10k`, `du -s -a -h` |
 | `echo`, `tee`, `yes` | `echo -n -e`, `tee -a` |
 | `cat`, `less`, `head`, `tail` | `cat -n -b -s -E`, `less -N`, `head -n -c -q`, `tail -n -n +3 -c -q` |
-| `grep` | `-i -v -n -c -w -x -o -l -L -r -h -H -E -F -m -A -B -C -e` |
+| `grep` | `-i -v -n -c -w -x -o -l -L -r -h -H -E -F -m -A -B -C -e -q` |
 | `sed` | `-n -E -i -e`; `s/desen/yeni/gip2`, `d`, `p`, `q`, `=`, `a`, `i`, `c`; adresler `3`, `2,5`, `$`, `/desen/`, `!` |
 | `sort`, `uniq` | `sort -n -r -u -f -b -s -c -k -t -o`, `uniq -c -d -u -i` |
 | `cut`, `tr`, `paste`, `fold` | `cut -f -d -c -b -s`, `tr -c -d -s` (borusuz kullanımda son parametre dosyadır), `paste -d -s`, `fold -w -s` |
@@ -98,7 +117,7 @@ fn main(args: &str) {
 }
 ```
 
-Programların kullanabildiği her şey `user/sys.rs` içinde. `/bin` içinde aynı adlı bir dosya varsa üstüne yazılır.
+Birden çok parametreyi `sys::words(args)` ayırır. Programların kullanabildiği her şey `user/sys.rs` içinde. `/bin` içinde aynı adlı bir dosya varsa üstüne yazılır.
 
 ### Paketler
 
@@ -119,13 +138,14 @@ Başka bir kaynak için `mkdir /apt`, sonra `write /apt/source https://adres/kla
 | `src/disk.rs`, `src/fs.rs`, `src/storage.rs` | Disk ve dosya sistemi |
 | `src/net.rs`, `src/random.rs` | Ağ ve rastgele sayı sürücüleri |
 | `src/pipe.rs` | Borular |
-| `src/shell.rs`, `src/keyboard.rs`, `src/sbi.rs` | Komut satırı, klavye ve ekran |
+| `src/console.rs`, `src/keyboard.rs`, `src/sbi.rs` | Kabuğu açık tutar; klavye ve ekran |
 | `src/builtins.rs` | Derleyicinin çağırdığı küçük bellek fonksiyonları |
 | `src/selftest.rs` | Yalnızca testlerdeki `crash` komutu |
 | `user/` | Kullanıcı programları |
+| `user/sh.rs`, `user/parser/`, `user/editor/` | Kabuk: komutları çalıştırma, dilini okuma, satır düzenleme |
 | `web/` | `web` ve `apt`: TCP/IP, https ve paketler. Kütüphane kullanan tek yer burası (rustls, RustCrypto) |
 | `packages/`, `packages.sh` | `apt` ile kurulan programlar ve listeleri |
-| `boot/`, `tools/squash.rs`, `build-img.sh` | Çekirdeği (yaklaşık 22 KB) sıkıştırıp kendi kendini açan dosyaya çevirir |
+| `boot/`, `tools/squash.rs`, `build-img.sh` | Çekirdeği (yaklaşık 18 KB) sıkıştırıp kendi kendini açan dosyaya çevirir |
 | `tools/mkdisk.rs` | Programları disk dosyasına koyan araç (Mac'te çalışır) |
 
 ## Test
@@ -144,6 +164,7 @@ dosyasına dokunmaz.
 - Dosya adı, klasörleriyle birlikte en fazla 112 bayt, komut satırı 4 KB. Bir dosya diskte tek parça durur, bu yüzden
   aralıksız o kadar boş yer gerekir.
 - Çekirdeğin kendisi tek kilit kullanır: programlar aynı anda çalışır, ama sistem çağrıları sırayla yapılır.
+- Kabuğun kendi yaptığı bir bölüm (örneğin bir döngü) bir borunun solundaysa, sağındaki ancak o bitince başlar.
 - `head` dışındaki araçlar borudan gelen her şeyi okuyup sonra çalışır, bu yüzden veri belleğe sığmalıdır.
   Düzenli ifadelerde
   `\1` gibi geri başvuru desende kullanılamaz, `sed`in yeni yazısında kullanılabilir.

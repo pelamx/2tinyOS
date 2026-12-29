@@ -13,6 +13,11 @@ rm -f "$DISK"
 ./disk.sh "$DISK" || exit 1
 
 fail() { printf '%s\nFAIL: %s\n' "$out" "$1"; exit 1; }
+# The shell itself may keep a little for its history and variables.
+no_leak() {
+    printf '%s\n' "$out" | grep -xE '[0-9]+ KB boş' | awk '{ if (NR == 1) first = $1; last = $1 }
+        END { exit !(NR > 1 && first - last < 80 && last - first < 80) }' || fail 'memory leak'
+}
 expect() { printf '%s\n' "$out" | grep -xE "$1" >/dev/null || fail "missing line: $1"; }
 
 # Types each argument after a pause. The first pause lets the firmware finish booting (it drops
@@ -28,7 +33,7 @@ boot() {
 }
 
 boot 'help\recho merhaba\recho abX\177c\recho aş\177b\ryok\r' 'uptime\rmem\rshutdown\r'
-expect 'Kabuk +cd pwd write ps kill mem uptime shutdown help'
+expect 'Kabuk +cd pwd write sh xargs ps kill mem uptime shutdown help'
 expect 'merhaba'
 expect 'abc'
 expect 'ab'
@@ -44,38 +49,39 @@ boot "$long"'primes 200000 &\recho kabuk açık\r' "$short" "$short" \
 expect 'kabuk açık'
 expect '.*200000 sayısından küçük 17984 asal var'
 [ "$(printf '%s\n' "$out" | grep -c '100 sayısından küçük 25 asal var$')" -eq 10 ] || fail 'short tasks'
-expect '1 primes.[0-9]{4,} ms işlemci'
+expect '2 primes.[0-9]{4,} ms işlemci'
 
 # Six seconds on four cores: each program gets a core of its own, and they do not share one.
 boot "$long$long$long" '' 'ps\rshutdown\r'
-[ "$(printf '%s\n' "$out" | grep -cE '^[1-3] primes.[4-9][0-9]{3} ms işlemci$')" -eq 3 ] || fail 'cores'
+[ "$(printf '%s\n' "$out" | grep -cE '^[2-4] primes.[4-9][0-9]{3} ms işlemci$')" -eq 3 ] || fail 'cores'
 
 # Only memory limits the number of tasks. All of these run at once and must return their memory.
 many=$(for i in $(seq 40); do printf 'hello &\\r'; done)
 boot 'mem\r'"$many" '' 'mem\rshutdown\r'
-expect '(.*> )?görev 40 başladı'
-[ "$(printf '%s\n' "$out" | grep 'KB boş$' | uniq | wc -l)" -eq 1 ] || fail 'memory leak'
+expect '(.*> )?görev 42 başladı'
+no_leak
 
 # hack must die alone, loop must not block anything, and stopped programs must return their memory.
 # arp comes first, because the network card keeps some memory from its first use on.
-boot 'arp\rmem\rrun hack &\rrun hello &\rloop &\r' 'echo hala ayakta\rps\rkill 0\redit x &\r' \
-    'kill 3\rkill 4\rkill 5\rps\rmem\rshutdown\r'
-expect '(> )?çekirdek, kendi belleğini yazdırmayı reddetti'
-expect '(> )?çekirdek, kendi belleğinin üstüne dosya okumayı reddetti'
-expect '(> )?çekirdek, kendi belleğini ağa göndermeyi reddetti'
-expect 'hack durdu: okuma hatası \(scause=0xd, komut=0x200001[0-9a-f]{4}, adres=0x80204000\)'
-expect '(> )?merhaba, ben bir kullanıcı programıyım'
+# What runs in the background may print in the middle of a line that is being typed.
+boot 'arp\rmem\rhack &\rhello &\rloop &\r' 'echo hala ayakta\rps\rkill 0\redit x &\r' \
+    'kill 5\rkill 6\rkill 10\rps\rmem\rshutdown\r'
+expect '.*çekirdek, kendi belleğini yazdırmayı reddetti'
+expect '.*çekirdek, kendi belleğinin üstüne dosya okumayı reddetti'
+expect '.*çekirdek, kendi belleğini ağa göndermeyi reddetti'
+expect '.*hack durdu: okuma hatası \(scause=0xd, komut=0x200001[0-9a-f]{4}, adres=0x80204000\)'
+expect '.*merhaba, ben bir kullanıcı programıyım'
 expect 'sayıyorum: 3'
 expect 'hala ayakta'
-expect '4 loop.[0-9]{3,} ms işlemci'
-expect 'durdurulamaz'
-[ "$(printf '%s\n' "$out" | grep 'KB boş$' | uniq | wc -l)" -eq 1 ] || fail 'memory leak'
+expect '6 loop.[0-9]{3,} ms işlemci'
+expect '0: durdurulamaz'
+no_leak
 
 boot 'write not.txt eski ve daha uzun bir yazı\rwrite not.txt kalıcı yazı\rwrite sil.txt x\rrm sil.txt\r' \
-    'cat sil.txt\rwrite\rrun not.txt\rcat /bin/hello\rshutdown\r'
+    'cat sil.txt\rwrite\rhead -c 100 /bin/hello > bozuk\r./bozuk\rrm bozuk\rcat /bin/hello\rshutdown\r'
 expect 'sil.txt: dosya bulunamadı'
 expect 'geçersiz ad'
-expect 'yüklenemedi: dosya bozuk ya da bellek dolu'
+expect './bozuk: yüklenemedi: dosya bozuk ya da bellek dolu'
 expect '/bin/hello: metin değil'
 # Files must survive both a reboot and a reinstall of the programs.
 ./disk.sh "$DISK" || exit 1
@@ -92,7 +98,7 @@ boot 'edit yeni.txt\r' 'merhabb\177a\rikinci ş\033[A\033[DX\023\021cat yeni.txt
 expect 'ikinci ş> edit yeni.txt.*'
 expect 'durduruldu'
 expect 'kurtuldu'
-[ "$(printf '%s\n' "$out" | grep 'KB boş$' | uniq | wc -l)" -eq 1 ] || fail 'memory leak'
+no_leak
 
 # More files than fit in the first block of the directory, so it must grow. A big file must stay whole.
 seq 1 20000 >target/page.txt
@@ -153,7 +159,7 @@ elma,3
 çilek,-2
 END
 )"
-check 'cut -d, -f2 a.txt\rcut -d " " -f1 n.txt\rtr a-z A-Z c1\rtr -d a\\n c1\recho\rsed s/l/LL/ a.txt\rsed "s|9 d|x y|g" n.txt' "$(cat <<'END'
+check 'cut -d, -f2 a.txt\rcut -d " " -f1 n.txt\rtr a-z A-Z c1\rtr -d "a\\n" c1\recho\rsed s/l/LL/ a.txt\rsed "s|9 d|x y|g" n.txt' "$(cat <<'END'
 3
 10
 3
@@ -168,7 +174,7 @@ check 'cut -d, -f2 a.txt\rcut -d " " -f1 n.txt\rtr a-z A-Z c1\rtr -d a\\n c1\rec
 A
 B
 D
-> tr -d a\n c1
+> tr -d "a\n" c1
 bd> echo
 
 > sed s/l/LL/ a.txt
@@ -232,7 +238,7 @@ elma,
 ,-2
 END
 )"
-check 'seq 3\rseq -1 1\rexpr 2 * (3 + 4) - -1 %% 5\rexpr 1 / 0\rexpr 9223372036854775807 + 1\rfactor 360\rfactor 97\rtouch c1\rcat c1\rtouch yeni\rwc yeni' "$(cat <<'END'
+check 'seq 3\rseq -1 1\rexpr "2 * (3 + 4) - -1 %% 5"\rexpr 1 / 0\rexpr 9223372036854775807 + 1\rfactor 360\rfactor 97\rtouch c1\rcat c1\rtouch yeni\rwc yeni' "$(cat <<'END'
 1
 2
 3
@@ -240,7 +246,7 @@ check 'seq 3\rseq -1 1\rexpr 2 * (3 + 4) - -1 %% 5\rexpr 1 / 0\rexpr 92233720368
 -1
 0
 1
-> expr 2 * (3 + 4) - -1 % 5
+> expr "2 * (3 + 4) - -1 % 5"
 15
 > expr 1 / 0
 hesaplanamadı
@@ -293,7 +299,7 @@ expect 'derin yazı'
 expect '0.z/'
 expect '6.c1'
 expect '0.y'
-expect 'böyle bir klasör yok'
+expect 'k: böyle bir klasör yok'
 expect 'k/c1: dosya bulunamadı'
 [ "$(printf '%s\n' "$out" | grep -cx 'd')" -eq 2 ] || fail 'files outside the folder'
 printf '%s\n' "$out" | grep -qE '^0.(b|k)/$' && fail 'removed folder'
@@ -536,6 +542,126 @@ ls|grep out3
 rm out out2 out3 out4
 END
 )"
+# Scripts must do the same as in this computer's shell.
+cat >target/files/s1 <<'END'
+mkdir betikler
+cd betikler
+printf 'elma 3\narmut 10\n\nkiraz  7 x\n' > a.txt
+echo b > b.txt
+mkdir k k/m
+echo 1 > k/1.c
+echo 2 > k/m/2.c
+echo g > .gizli
+x=5; y="a  b"
+echo $x "$y" $y '$x' \$x ${x}y ${yok:-varsayilan} ${#y}
+echo *.txt; echo "*.txt" '*'.txt \*.txt k/*/*.c k/* [ab].txt [!a]*.txt ?.txt *.yok .g*
+echo $((x * 3 + 2)) $(( (x-1) % 3 )) $((-x)) $((x>3))
+for i in 1 2 3; do echo "i=$i"; done
+i=0; while [ $i -lt 3 ]; do i=$((i + 1)); if [ $i -eq 2 ]; then continue; fi; echo w$i; done
+until [ $i = 0 ]; do i=$((i-1)); done; echo $i
+if false; then echo a; elif test -d k; then echo dir; else echo c; fi
+case abc.txt in *.c) echo c;; a*|b*) echo ab;; *) echo other;; esac
+true && echo yes || echo no
+false && echo yes || echo no
+! true; echo $?
+f() { echo "f $# $1"; return 3; }
+f "bir iki" uc; echo $?
+END
+cat >target/files/s2 <<'END'
+cd betikler
+echo $# "$1" $2
+for a in "$@"; do echo "[$a]"; done
+for a; do echo "<$a>"; done
+echo "$@" "$*"
+shift; echo $1 $#
+set -- p q r; echo $2 $#
+cat a.txt | while read ad sayi kalan; do echo "$ad:$sayi:$kalan"; done
+while read -r l; do echo "l=$l"; done < a.txt
+{ echo bir; echo iki; } > k/out; cat k/out
+for i in 1 2 3; do echo $i; done | sort -r | head -n 2
+echo eklendi >> k/out; wc -l < k/out | tr -d ' '
+x=$(cat a.txt | grep elma); echo "$x"
+echo "ic: $(echo "a b" | tr a-z A-Z)" `echo eski`
+rm k/out
+v="*.txt"; echo $v "$v"
+echo a#b # yorum
+echo devam \
+  eden
+echo 'tek
+satir'
+[ -n "$x" -a -f a.txt ] && echo ve
+[ -z "" ] && [ ! -e yok ] && echo bos
+e=; echo "[$e]" [$e] ""x
+echo "a\"b" a\ b '\'
+END
+cat >target/files/s3 <<'END'
+cd betikler
+fact() { if [ $1 -le 1 ]; then echo 1; else echo $(( $1 * $(fact $(($1 - 1))) )); fi; }
+fact 6
+for i in 1 2 3; do for j in 1 2 3; do [ $j = 2 ] && break; [ $i = 2 ] && continue 2; echo $i$j; done; done
+grep -q elma a.txt && echo var; grep -q yok a.txt || echo yok
+ls *.txt | xargs -n 1 echo dosya
+x=1
+x=$(x=2; echo $x)$x; echo $x
+cd k; pwd | sed 's/.*k$/k/'; echo *; cd ..
+true | false; echo $?
+echo son; exit 4
+echo gorunmez
+END
+cat >target/files/s4 <<'END'
+cd betikler
+printf 'inc=5\necho inc $1\n' > inc.sh
+a() { echo $x; x=9; }
+x=1; a; echo $x
+echo ${x}1 "$x"'q'"w"
+n=0; for f in k/* k/m/*; do [ -d $f ] && continue; n=$((n+1)); done; echo $n
+if [ "$x" -gt 5 ] && [ "$x" -lt 10 ]; then echo arada; fi
+case $x in [0-5]) echo az;; [6-9]) echo cok;; esac
+seq 3 | while read i; do echo $i | cat; done
+echo $(seq 5)
+echo "$(seq 2)"
+. ./inc.sh; echo $inc
+sh inc.sh; echo $?
+test 3 -ge 4; echo $?
+echo a > /dev/null; echo b | cat > k/o; cat < k/o > k/p; cat k/p; rm k/o k/p
+false; echo $?
+END
+target/mkdisk "$DISK" target/files/s? || exit 1
+same "$(cat <<'END'
+sh s1
+sh s2 "bir iki" uc dort
+sh s3; echo $?
+sh s4
+x=5; echo "$x" | cat; echo ${x}a
+sh -c 'echo $0 $1 $#' ad bir iki
+cat s4 | wc -l | tr -d " "
+seq 3 | xargs echo a
+for i in a b; do echo $i; done > o && cat o; rm o
+rm -r betikler
+END
+)"
+
+# What only a person at the keyboard sees: Tab, lines that go on, Ctrl-C, and scripts as commands.
+# The network card and the shell keep what they need the first time, so arp and Tab come first.
+boot 'arp\rls bi\t\rmem\recho "echo merhaba \\$1; exit 7" > betik\r./betik Ali; echo $?\recho uzun "a\rb"\rif true; then\recho içeride\rfi\recho "yarım' \
+    '\003echo tamam\rcat bet\t| wc -w\rhack; echo sonra $?\r{ sleep 1; echo arkadan; } &\r' 'fi\rmem\rexit\r' 'rm betik\rshutdown\r'
+expect 'merhaba Ali'
+expect '7'
+expect '\.\.\. b"'
+expect 'uzun a'
+expect 'içeride'
+expect 'tamam'
+expect '> cat betik \| wc -w'
+expect 'sonra 137'
+expect '(.*> )?arkadan'
+expect 'fi yanlış yerde'
+no_leak
+boot 'while true; do :; done; echo görünmez\r' '\003' 'while true; do sleep 0.1; done\r' '\003' \
+    'sleep 20 | cat; echo görünmez\r' '\003echo $?\r' 'x=$(sleep 20)\r' '\003shutdown\r'
+expect '130'
+[ "$(printf '%s\n' "$out" | grep -cx 'durduruldu')" -eq 4 ] || fail 'Ctrl-C'
+printf '%s\n' "$out" | grep -qx 'görünmez' && fail 'commands after Ctrl-C'
+
 # Arrow keys bring back earlier commands and move in the line.
 up='\033[A' down='\033[B' right='\033[C' left='\033[D'
 boot "echo bir\recho iki\r$up$up\r$up$up$up$up$up$up$down\177\177ki üç\r" \
@@ -577,18 +703,18 @@ for program in target/user/*; do expect "  $(basename "$program") +[^ ].*"; done
 expect 'yok: böyle bir komut yok'
 
 # The programs in a pipe run at the same time, end together and give all their memory back.
-boot 'cat t1 | cat\rmem\rhello | head -n 2\rcat /bin/web | cat | cat | sha256sum\rls /bin | yok\ryes | yok | cat\rcat yok | wc -l\rps | grep kabuk\rhelp | grep -c Boru\r| cat\rcat t1 |\rcat < yok\recho a > yok/b\rseq 9 | grep 5 &\r' \
-    'yes > dolu\r' '\003' 'ls dolu\rcat t1 > k1 > k2\rmem\rshutdown\r'
-[ "$(printf '%s\n' "$out" | grep 'KB boş$' | uniq | wc -l)" -eq 1 ] || fail 'memory leak'
+boot 'cat t1 | cat\rmem\rhello | head -n 2\rcat /bin/web | cat | cat | sha256sum\rls /bin | yok\ryes | yok | cat\rcat yok | wc -l\rps | grep sh\rhelp | grep -c Boru\r| cat\rcat t1 >\rcat < yok\recho a > yok/b\rseq 9 | grep 5 &\r' \
+    'yes > dolu\r' '\003' 'ls dolu\rcat t1 | | cat\rmem\rshutdown\r'
+no_leak
 expect 'sayıyorum: 1'
 printf '%s\n' "$out" | grep -q 'sayıyorum: 3' && fail 'hello did not end'
 expect "$(shasum -a 256 <target/user/web | cut -d ' ' -f 1)  -"
 [ "$(printf '%s\n' "$out" | grep -c 'bilinmeyen komut: yok (help yaz)$')" -eq 2 ] || fail 'unknown command in a pipe'
 expect 'yok: dosya bulunamadı'
 expect '0'
-expect '0 kabuk.*'
+expect '1 sh.*'
 expect '1'
-[ "$(printf '%s\n' "$out" | grep -c '^| < ya da > yanlış yerde$')" -eq 3 ] || fail 'wrong syntax'
+[ "$(printf '%s\n' "$out" | grep -c '^[|>] yanlış yerde$')" -eq 3 ] || fail 'wrong syntax'
 expect 'yok/b: böyle bir klasör yok'
 expect '(.*> )?5'
 expect 'dolu: dosya bulunamadı'
@@ -667,8 +793,6 @@ eCAzCnkg
 MQp6IDIK
 dyAxMAo=
 > sleep 0.1
-> wc "t1
-tırnak kapanmamış
 > rm -rf k m
 > shutdown
 END
@@ -704,7 +828,7 @@ else:
     disk = disk.ljust(1024, b'\0') + data
 open(sys.argv[1], 'wb').write(disk)
 END
-    target/mkdisk "$old" target/user/cat || exit 1
+    target/mkdisk "$old" target/user/cat target/user/sh target/user/shutdown || exit 1
     [ -f "$old.v$version" ] || fail 'backup of the old disk'
     DISK=$old
     boot 'cat a.txt\rshutdown\r'
@@ -797,11 +921,11 @@ expect 'paket listesi bozuk'
 # The crash command exists only in this build.
 ./build-img.sh "$image" --features selftest || exit 1
 boot 'crash okuma\r'
-expect 'kabuk durdu: okuma hatası \(scause=0xd, komut=0x802[0-9a-f]+, adres=0x0\)'
+expect 'çekirdek durdu: okuma hatası \(scause=0xd, komut=0x802[0-9a-f]+, adres=0x0\)'
 boot 'crash kod\r'
-expect 'kabuk durdu: yazma hatası \(scause=0xf, komut=0x802[0-9a-f]+, adres=0x802[0-9a-f]+\)'
+expect 'çekirdek durdu: yazma hatası \(scause=0xf, komut=0x802[0-9a-f]+, adres=0x802[0-9a-f]+\)'
 boot 'crash veri\r'
-expect 'kabuk durdu: çalıştırma hatası \(scause=0xc, komut=(0x802[0-9a-f]+), adres=\1\)'
+expect 'çekirdek durdu: çalıştırma hatası \(scause=0xc, komut=(0x802[0-9a-f]+), adres=\1\)'
 boot 'crash yığın\r'
-expect 'kabuk durdu: yığın taşması \(scause=0x[df], komut=0x802[0-9a-f]+, adres=0x802[0-9a-f]+\)'
+expect 'çekirdek durdu: yığın taşması \(scause=0x[df], komut=0x802[0-9a-f]+, adres=0x802[0-9a-f]+\)'
 echo PASS

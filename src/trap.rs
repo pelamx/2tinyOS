@@ -24,7 +24,7 @@ pub const TICKS_PER_MS: u64 = 10_000;
 #[repr(C)]
 pub struct Frame(pub [usize; 34]);
 
-/// Held by the core that runs kernel code. The shell is kernel code too: it holds the lock until it
+/// Held by the core that runs kernel code. The console is kernel code too: it holds the lock until it
 /// sleeps, and a core that switches to it keeps the lock.
 static LOCK: AtomicUsize = AtomicUsize::new(0);
 
@@ -103,10 +103,10 @@ unsafe extern "C" {
 /// Starts multitasking on all cores.
 pub fn init() {
     lock();
-    let shell = task::init();
+    let console = task::init();
     // SAFETY: nobody else uses the frame yet.
-    unsafe { (*shell).0[33] = (&raw const __trap_stack_top).addr() };
-    init_core(shell);
+    unsafe { (*console).0[33] = (&raw const __trap_stack_top).addr() };
+    init_core(console);
     for id in 0.. {
         // shortcut: assumes cores are numbered without gaps, as on QEMU; read the device tree otherwise
         let Some(stack) = mem::alloc() else { break };
@@ -144,7 +144,7 @@ extern "C" fn hart_main() -> *mut Frame {
     unlock_for(task::schedule())
 }
 
-/// Gives up the lock unless the shell runs next.
+/// Gives up the lock unless the console runs next.
 fn unlock_for(next: *mut Frame) -> *mut Frame {
     // SAFETY: schedule returns a task that only this core uses.
     if unsafe { (*next).is_user() } {
@@ -224,6 +224,6 @@ fn handle(frame: *mut Frame, from_user: bool) -> *mut Frame {
     if !from_user {
         sbi::shutdown();
     }
-    task::exit_current();
+    task::exit_current(task::KILLED);
     task::schedule()
 }

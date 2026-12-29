@@ -1,4 +1,4 @@
-//! Pipes carry the output of one program to the next, or between a program and a file.
+//! Pipes carry the output of one program to the next, or between the shell and a file.
 
 use core::ptr;
 
@@ -22,8 +22,9 @@ pub struct Pipe {
     pub len: usize,
     /// Programs wait while there is more than this in the pipe.
     pub limit: usize,
-    pub has_reader: bool,
-    pub has_writer: bool,
+    /// How many tasks can read from it and write to it.
+    pub readers: usize,
+    pub writers: usize,
     /// Something is missing, because memory was full.
     pub is_broken: bool,
 }
@@ -32,7 +33,7 @@ pub struct Pipe {
 pub fn new(limit: usize) -> Option<&'static mut Pipe> {
     // SAFETY: a page is big enough, and all zeros is an empty pipe.
     let pipe: &mut Pipe = unsafe { &mut *ptr::from_mut(mem::alloc()?).cast() };
-    (pipe.limit, pipe.has_reader, pipe.has_writer) = (limit, true, true);
+    (pipe.limit, pipe.readers, pipe.writers) = (limit, 1, 1);
     Some(pipe)
 }
 
@@ -86,32 +87,24 @@ impl Pipe {
     }
 }
 
-/// Closes the reader's end, the writer's or both. The pipe is freed with its last end. Null is no pipe.
-pub fn close(pipe: *mut Pipe, reader: bool, writer: bool) {
-    // SAFETY: whoever closes an end had it, so the pipe still exists.
-    let Some(open) = (unsafe { pipe.as_mut() }) else { return };
-    open.has_reader &= !reader;
-    open.has_writer &= !writer;
-    if !open.has_reader && !open.has_writer {
-        while !open.first.is_null() {
-            open.free_first();
-        }
-        // SAFETY: the page came from alloc, and both ends are gone.
-        mem::free(unsafe { &mut *pipe.cast() });
+/// Gives an end of the pipe to one more task. Null is no pipe.
+pub fn share(pipe: *mut Pipe, is_writer: bool) {
+    // SAFETY: the caller has this end, so the pipe exists.
+    if let Some(pipe) = unsafe { pipe.as_mut() } {
+        *(if is_writer { &mut pipe.writers } else { &mut pipe.readers }) += 1;
     }
 }
 
-/// Where the shell's own commands print; null is the screen.
-static mut CAPTURE: *mut Pipe = ptr::null_mut();
-
-/// Must be ended with null before the shell sleeps, because it takes everything that is printed.
-pub fn capture(pipe: *mut Pipe) {
-    // SAFETY: kernel code holds the lock in trap.rs.
-    unsafe { CAPTURE = pipe };
-}
-
-/// Returns whether the byte went to a pipe.
-pub fn catch(byte: u8) -> bool {
-    // SAFETY: as in capture; the shell has not closed the pipe yet.
-    unsafe { CAPTURE.as_mut() }.map(|pipe| pipe.put(byte)).is_some()
+/// Closes one task's end. The pipe is freed with its last end. Null is no pipe.
+pub fn close(pipe: *mut Pipe, is_writer: bool) {
+    // SAFETY: whoever closes an end had it, so the pipe still exists.
+    let Some(open) = (unsafe { pipe.as_mut() }) else { return };
+    *(if is_writer { &mut open.writers } else { &mut open.readers }) -= 1;
+    if open.readers == 0 && open.writers == 0 {
+        while !open.first.is_null() {
+            open.free_first();
+        }
+        // SAFETY: the page came from alloc, and all ends are gone.
+        mem::free(unsafe { &mut *pipe.cast() });
+    }
 }
