@@ -31,8 +31,9 @@ boot() {
             $SIG{ALRM} = sub { kill 9, $pid; exit 124 }; alarm 30;
             waitpid $pid, 0; exit($? ? 1 : 0)' ./qemu.sh "$image" 2>&1)
     status=$?
-    # Without the dates of ls -l, which are different every time.
-    out=$(printf '%s\n' "$out" | tr -d '\r' | sed -E 's/	[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}	/	/')
+    # Without the rights, owners and dates of ls -l, which have tests of their own.
+    raw=$(printf '%s\n' "$out" | tr -d '\r')
+    out=$(printf '%s\n' "$raw" | sed -E 's/^[-d][-rwxs]{9}	[a-z0-9]+	//;s/	[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}	/	/')
     [ $status -eq 0 ] || fail "QEMU exit code $status"
 }
 
@@ -82,7 +83,7 @@ expect '0: durdurulamaz'
 no_leak
 
 boot 'write not.txt eski ve daha uzun bir yazı\rwrite not.txt kalıcı yazı\rwrite sil.txt x\rrm sil.txt\r' \
-    'cat sil.txt\rwrite\rhead -c 100 /bin/hello > bozuk\r./bozuk\rrm bozuk\rcat /bin/hello\rshutdown\r'
+    'cat sil.txt\rwrite\rhead -c 100 /bin/hello > bozuk\rchmod +x bozuk\r./bozuk\rrm bozuk\rcat /bin/hello\rshutdown\r'
 expect 'sil.txt: dosya bulunamadı'
 expect 'geçersiz ad'
 expect './bozuk: yüklenemedi: dosya bozuk ya da bellek dolu'
@@ -647,8 +648,9 @@ END
 
 # What only a person at the keyboard sees: Tab, lines that go on, Ctrl-C, and scripts as commands.
 # The network card and the shell keep what they need the first time, so arp and Tab come first.
-boot 'arp\rls bi\t\rmem\recho "echo merhaba \\$1; exit 7" > betik\r./betik Ali; echo $?\recho uzun "a\rb"\rif true; then\recho içeride\rfi\recho "yarım' \
+boot 'arp\rls bi\t\rmem\recho "echo merhaba \\$1; exit 7" > betik\r./betik Ali; chmod +x betik; ./betik Ali; echo $?\recho uzun "a\rb"\rif true; then\recho içeride\rfi\recho "yarım' \
     '\003echo tamam\rcat bet\t| wc -w\rhack; echo sonra $?\r{ sleep 1; echo arkadan; } &\r' 'fi\rmem\rexit\r' 'rm betik\rshutdown\r'
+expect './betik: çalıştırma izni yok, vermek için: chmod \+x ./betik'
 expect 'merhaba Ali'
 expect '7'
 expect '\.\.\. b"'
@@ -667,7 +669,7 @@ expect '130'
 printf '%s\n' "$out" | grep -qx 'görünmez' && fail 'commands after Ctrl-C'
 
 # Dates. The clock counts seconds, so there is a pause between the files.
-boot 'mkdir z\rcd z\recho 1 > a\rsleep 1.1\recho 2 > b\rmkdir c\rls -t | head -n 2 | sort | paste -s -d, -\rfind . -newer a -type f\rfind /bin/ls -mtime 0\rfind a -mtime +0\rsleep 1.1\rtouch a\rls -t | head -n 1\rls -l a | cut -f 2\rstat b\rcd ..\r' 'rm -r z\rshutdown\r'
+boot 'mkdir z\rcd z\recho 1 > a\rsleep 1.1\recho 2 > b\rmkdir c\rls -t | head -n 2 | sort | paste -s -d, -\rfind . -newer a -type f\rfind /bin/ls -mtime 0\rfind a -mtime +0\rsleep 1.1\rtouch a\rls -t | head -n 1\rls -l a | cut -f 4\rstat b\rcd ..\r' 'rm -r z\rshutdown\r'
 expect 'b,c/'
 expect './b'
 expect '/bin/ls'
@@ -709,6 +711,47 @@ boot 'echo bir iki > v\rvi v\r' 'dwxuuiş\033[D\033[C\177ç\033oyeni\033u:q\r' '
 expect 'çbir iki\$'
 expect 'çbir iki'
 printf '%s\n' "$out" | grep -q 'KAYDEDİLMEDİ! :w kaydeder' || fail 'vi: unsaved'
+
+# Users, on a disk of their own, because from the first one on there is a login. These passwords exist only here.
+DISK=target/users.img
+rm -f "$DISK"
+target/mkdisk "$DISK" target/user/* || exit 1
+boot 'echo sir > sir\rchmod 600 sir\rchmod +x yok\radduser Ali\radduser ali\r' 'kok1\rkok1\rali1\rali2\r' \
+    'adduser ali\rali1\rali1\r' 'ls -l /etc /home /bin/su sir\rexit\r' 'ali\ryanlis\r' 'shutdown\rx\rali\rali1\r' \
+    'whoami\rcat /sir /etc/passwords\recho x > /bin/ls\recho x > a\rcat ~/a\rchmod o-r a\rls -l\rshutdown\r'
+expect "ad küçük harfle başlar.*"
+expect 'iki parola aynı değil'
+[ "$(printf '%s\n' "$out" | grep -cx 'ad ya da parola yanlış')" -eq 2 ] || fail 'login'
+expect 'ali'
+expect '/sir: izin yok'
+expect '/etc/passwords: izin yok'
+expect '/bin/ls: izin yok'
+expect 'x'
+printf '%s\n' "$raw" | grep -qE '^-rw-------.root.[0-9]+.*passwords$' || fail 'passwords are open'
+printf '%s\n' "$raw" | grep -qE '^drwx------.ali.0.*ali/$' || fail 'home'
+printf '%s\n' "$raw" | grep -qE '^-rwsr-xr-x.root.*su$' || fail 'su has no rights'
+printf '%s\n' "$raw" | grep -qE '^-rw-r-----.ali.2.*a$' || fail 'chmod'
+printf '%s\n' "$raw" | grep -qE 'kok1|ali1' && fail 'a password on the screen'
+boot 'ali\rali1\r' 'su -c whoami\ryanlis\r' 'su -c "whoami; cat /sir"\rkok1\r' 'su\rkok1\r' '\003echo $?hala\rloop &\rchown ali sir\rcd /\rchown ali sir\rexit\r' \
+    'cat /sir\rkill $(ps | grep loop | cut -d " " -f 1)\rpasswd\rali1\ryeni\ryeni\r' 'su ali -c "echo $((40+2))"\ryeni\r' 'su\rkok1\rls /home\rshutdown\r'
+expect 'parola yanlış'
+expect 'root'
+[ "$(printf '%s\n' "$out" | grep -cx sir)" -eq 2 ] || fail 'su'
+expect '0hala'
+expect '[0-9]+: durdurulamaz'
+expect 'parola değişti'
+expect '42'
+# Whoever ends their own login is out, and nothing they started gets the next password.
+boot 'ali\ryeni\r' 'loop &\rsh\r' 'kill 1\r' 'root\rkok1\r' 'whoami\rps | grep -c " sh"\rcp -v /etc/passwords /kopya\rls -l /kopya\recho once$(ps | grep -c loop)\rdeluser -r ali\recho sonra$(ps | grep -c loop)\rls /home | wc -l\rshutdown\r'
+expect 'Merhaba root! .*'
+expect 'root'
+expect '1'
+expect '0'
+# The programs of a removed user end, and the copy of a secret is one too.
+expect 'once1'
+expect 'sonra0'
+printf '%s\n' "$raw" | grep -qE '^-rw-------.root.[1-9][0-9]*.*kopya$' || fail 'the copy is open'
+DISK=target/test.img
 
 # Every program must be in the help.
 boot 'help -a\rhelp sort yok\r' 'shutdown\r'

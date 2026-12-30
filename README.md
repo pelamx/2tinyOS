@@ -1,10 +1,11 @@
 # 2tinyOS
 
-Rust ile sıfırdan yazılmış, çok küçük bir RISC-V işletim sistemi. Açılış dosyası **11.534 bayt**
+Rust ile sıfırdan yazılmış, çok küçük bir RISC-V işletim sistemi. Açılış dosyası **12.966 bayt**
 (Rust 1.101 ile) ve dış kütüphane kullanmıyor. QEMU'da çalışır; gerçek donanımda denenmedi.
 
 Bu boyutun içinde şunlar var:
 
+- kullanıcılar ve dosya izinleri
 - zamanlayıcıyla bölünen, bütün işlemci çekirdeklerinde aynı anda çalışan programlar
 - sayfa tabloları: her program kendi belleğinde, çekirdekten yalıtılmış çalışır
 - ELF yükleyici ve sistem çağrıları
@@ -46,14 +47,14 @@ Kabuğun kendi komutları:
 | `write <ad> <yazı>` | Dosyaya yazar; yazıda `\|` ve `>` de olabilir |
 | `a \| b` | `a` programının çıktısını `b` programına verir: `cat not.txt \| grep elma \| wc -l` |
 | `a > ad`, `a >> ad`, `a < ad` | Çıktıyı dosyaya yazar, dosyanın sonuna ekler, girdiyi dosyadan alır |
-| `<program> [parametre] [&]` | Programı çalıştırır (önce bulunduğun klasöre, sonra `/bin` klasörüne bakar); `&` arka planda başlatır |
+| `<program> [parametre] [&]` | Programı çalıştırır (önce `/bin` klasörüne, sonra bulunduğun klasöre bakar); `&` arka planda başlatır |
 | `a && b`, `a \|\| b`, `a; b` | `b` yalnızca `a` başarılıysa, başarısızsa, her durumda çalışır |
 | `*.txt`, `?`, `[a-c]` | Adı uyan bütün dosyalar: `rm *.txt` |
 | `Tab` | Komut ya da dosya adını tamamlar; birden çok olasılık varsa listeler |
 | `Ctrl-C` | Çalışan programı, döngüyü ya da yazılan satırı durdurur |
 | `↑` `↓` `←` `→`, `Home`, `End`, `Delete` | Önceki komutları getirir, satırın içinde gezer ve düzeltir; geçmiş kapanınca silinir |
 
-Betik, içinde komutlar olan bir metin dosyasıdır; `sh betik` ya da `./betik` ile çalışır:
+Betik, içinde komutlar olan bir metin dosyasıdır; `sh betik` ile, `chmod +x betik` yazdıktan sonra `./betik` ile de çalışır:
 
 ```sh
 # Kullanım: ./say klasör
@@ -70,6 +71,23 @@ Dili öbür Unix kabuklarınınkidir: değişkenler (`$ad`, `${ad:-yoksa}`, `$1`
 `if`, `while`, `until`, `for`, `case`, fonksiyonlar, `test`, `read`, `set`, `shift`, `break`, `continue`, `return`, `exit`, `. dosya`.
 Olmayanlar: `( )` alt kabuğu, `<<`, `2>` (hata yazıları hep ekrana gider), `set -e`, `ad=değer komut`.
 
+### Kullanıcılar
+
+İlk açılışta parola sorulmaz ve her şeyi yapabilen yönetici (`root`) olursun. `adduser ali` ilk kullanıcıyı ekler; bundan sonra
+açılışta ad ve parola sorulur. Her kullanıcının yalnızca kendisinin girebildiği bir klasörü vardır (`/home/ali`, kısaca `~`).
+
+| Komut | Ne yapar |
+|---|---|
+| `adduser <ad>`, `deluser [-r] <ad>` | Kullanıcı ekler, siler (`-r` klasörüyle birlikte); yalnızca yönetici |
+| `passwd [ad]` | Parolayı değiştirir |
+| `su [ad]`, `su -c "apt install 2048"` | Başka kullanıcıya geçer ya da onun olarak tek komut çalıştırır; ad yazmazsan yönetici |
+| `chmod`, `chown` | `chmod +x betik`, `chmod 600 gizli.txt`, `chmod -R o-rwx belge`, `chown ali a.txt` |
+| `whoami`, `id`, `exit` | Kim olduğunu yazar, oturumu kapatır |
+
+Parolalar yalnızca tuzlanmış ve yavaşlatılmış özet (PBKDF2, SHA-256) olarak durur. Unutulan yönetici parolası geri alınamaz.
+
+### Programlar
+
 `/bin` içindeki programlar. `help` hepsini listeler, `help <program>` ne yaptığını, `<program> --help` seçeneklerini gösterir. Tek harfli seçenekler birleşebilir
 (`ls -la`), boşluk içeren yazı tırnağa alınır (`grep "iki kelime" not.txt`).
 
@@ -77,7 +95,7 @@ Olmayanlar: `( )` alt kabuğu, `<<`, `2>` (hata yazıları hep ekrana gider), `s
 |---|---|
 | `sh`, `xargs` | `sh betik [parametre...]`, `sh -c "komutlar"`, `ls \| xargs -n 1 wc` |
 | `ps`, `kill`, `mem`, `uptime`, `shutdown` | Görevleri listeler, `kill <no>` birini durdurur, boş bellek, açık kalma süresi, kapatma |
-| `ls` | `-l -a -h -S -t -r -R -d`; `-l` boyut ve tarih gösterir, sahip ve izin henüz yok |
+| `ls` | `-l -a -h -S -t -r -R -d`; `-l` izin, sahip, boyut ve tarih gösterir |
 | `cp`, `mv`, `rm` | `cp -r -n -v`, `mv -n -v`, `rm -r -f -i -v`; `rm -r` içindekileri sormadan siler |
 | `mkdir`, `rmdir`, `touch` | `mkdir -p -v`, `rmdir -v`, `touch -c`; `touch` var olan dosyanın tarihini şimdiye alır |
 | `find`, `du` | `find <klasör> -name "*.txt" -iname -type f -maxdepth -size +10k -mtime -7 -newer`, `du -s -a -h` |
@@ -171,6 +189,8 @@ dosyasına dokunmaz.
 - `head` dışındaki araçlar borudan gelen her şeyi okuyup sonra çalışır, bu yüzden veri belleğe sığmalıdır.
   Düzenli ifadelerde
   `\1` gibi geri başvuru desende kullanılamaz, `sed`in yeni yazısında kullanılabilir.
+- Kullanıcı grupları yok; `chmod 640` içindeki ortadaki sayı bir işe yaramaz. Disk şifreli değildir: `disk.img` dosyasını
+  açabilen herkes içini okuyabilir. Ağ paketlerini ve kapatmayı her kullanıcı kullanabilir.
 - Programlar ondalıklı sayı kullanamaz.
 - TCP/IP çekirdekte değil, `web` ve `apt` programlarının içinde. https yalnızca TLS 1.3 ve ChaCha20 ile çalışır; eski
   sunucular açılmaz. `web` yönlendirmeleri (301) izlemez. Programlar ağı aynı anda

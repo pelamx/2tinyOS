@@ -25,6 +25,11 @@ struct Task {
     id: usize,
     /// Programs that Ctrl-C stops together have the number of their first one. The shell has 0.
     job: usize,
+    /// The job that a shell belonged to before it started its own session.
+    outer: usize,
+    /// Whose rights the program has, and who started it. They differ only for programs like su.
+    user: u32,
+    real_user: u32,
     /// All tasks form a circle.
     next: *mut Task,
     name: Name,
@@ -115,6 +120,9 @@ impl Table {
         }
         if self.foreground == this {
             self.foreground = ptr::null_mut();
+            if task.outer != 0 {
+                self.job = task.outer;
+            }
         }
         task.free();
     }
@@ -153,7 +161,8 @@ pub fn init() -> *mut Frame {
 }
 
 /// Starts a loaded user program. It shares the pipes. `job` is 0 for a new job, but what belongs to
-/// a job already starts everything in it. None means full memory.
+/// a job already starts everything in it. With an owner it gets that user's rights.
+/// None means full memory.
 pub fn spawn_user(
     name: &Name,
     folder: &Name,
@@ -161,17 +170,22 @@ pub fn spawn_user(
     args_len: usize,
     pipes: [*mut Pipe; 2],
     job: usize,
+    owner: Option<u32>,
 ) -> Option<usize> {
     let args = mem::USER_END - args_len;
     let frame = Frame::user(entry, args & !15, args, args_len); // stacks must be 16-byte aligned
     with_table(|table| {
         let task = Task::new()?;
+        // A number that is not taken yet would let the program into a job that somebody else starts later.
+        let job = if job > table.last_id { 0 } else { job };
         table.last_id += 1;
         let id = table.last_id;
         task.id = id;
         // SAFETY: there is a current task, and only this core changes it.
         let own_job = unsafe { (*current()).job };
         task.job = [own_job, job, id].into_iter().find(|&job| job != 0).unwrap_or(0);
+        let (user, real_user) = users();
+        (task.user, task.real_user) = (owner.unwrap_or(user), real_user);
         task.frame = frame;
         task.name = *name;
         task.folder = *folder;
@@ -185,6 +199,34 @@ pub fn spawn_user(
         table.find(console, |other| other.next == console)?.next = task;
         Some(id)
     })
+}
+
+/// Whose rights the current program has, and who started it.
+pub fn users() -> (u32, u32) {
+    // SAFETY: there is a current task, and only this core changes it.
+    unsafe { ((*current()).user, (*current()).real_user) }
+}
+
+/// Gives the current program and what it starts the rights of a user; returns whether it may do that.
+pub fn set_user(new: u32) -> bool {
+    let (user, real_user) = users();
+    let may = user == 0 || new == real_user;
+    if may {
+        // SAFETY: as in users.
+        unsafe { ((*current()).user, (*current()).real_user) = (new, new) };
+    }
+    may
+}
+
+/// Ctrl-C no longer stops the current program, only what it starts, if it has the keyboard.
+pub fn start_session() {
+    with_table(|table| {
+        // SAFETY: there is a current task, and only this core uses the reference.
+        let task = unsafe { &mut *current() };
+        if table.foreground == current() && task.job != 0 {
+            (task.outer, task.job, table.job) = (task.job, 0, 0);
+        }
+    });
 }
 
 /// Makes a new program the shell: it gets the keyboard, and Ctrl-C does not stop it.
@@ -220,9 +262,15 @@ fn stop(status: u8, fits: impl Fn(&Task) -> bool) -> bool {
     found
 }
 
-/// Stops a program and the job that started with it.
+/// Stops a program and the job that started with it, if they are the user's.
 pub fn kill(id: usize) -> bool {
-    id != 0 && stop(KILLED, |task| task.id == id || task.job == id)
+    let (user, _) = users();
+    id != 0 && stop(KILLED, |task| (task.id == id || task.job == id) && (user == 0 || user == task.real_user))
+}
+
+/// Stops all shells, so that nothing from an earlier session can take the keyboard from a new login.
+pub fn end_sessions() {
+    stop(KILLED, |task| task.job == 0);
 }
 
 /// Stops what the shell is waiting for. False means the shell itself has the keyboard.
@@ -253,8 +301,8 @@ pub fn status(id: usize) -> u8 {
 pub fn set_foreground(id: usize) {
     with_table(|table| {
         // SAFETY: there is a current task.
-        let (own_id, own_job) = unsafe { ((*current()).id, (*current()).job) };
-        if own_job != 0 && own_job != table.job {
+        let (own_id, own_job, ended) = unsafe { ((*current()).id, (*current()).job, (*current()).ended) };
+        if ended || own_job != 0 && own_job != table.job {
             return;
         }
         let id = if id == 0 { own_id } else { id };
@@ -405,8 +453,9 @@ pub fn schedule() -> *mut Frame {
     }
 }
 
-/// What the list has for each program: its number, its processor time in ms and its name padded with zeros.
-pub const LIST_ENTRY: usize = 16 + NAME_SIZE;
+/// What the list has for each program: its number, its processor time in ms, its user and its name
+/// padded with zeros.
+pub const LIST_ENTRY: usize = 24 + NAME_SIZE;
 
 /// The program with the lowest number above `last`, and its entry in the list.
 pub fn next_entry(last: usize) -> Option<(usize, [u8; LIST_ENTRY])> {
@@ -417,7 +466,8 @@ pub fn next_entry(last: usize) -> Option<(usize, [u8; LIST_ENTRY])> {
         entry[..8].copy_from_slice(&task.id.to_le_bytes());
         entry[8..16].copy_from_slice(&(task.cpu_time / trap::TICKS_PER_MS).to_le_bytes());
         let name = task.name.last();
-        entry[16..16 + name.len()].copy_from_slice(name);
+        entry[16..20].copy_from_slice(&task.user.to_le_bytes());
+        entry[24..24 + name.len()].copy_from_slice(name);
         Some((task.id, entry))
     })
 }

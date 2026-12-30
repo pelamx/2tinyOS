@@ -126,6 +126,7 @@ fn install(names: &[impl AsRef<str>]) -> Result<()> {
         // The receipt comes first: without it the program could be neither removed nor replaced.
         sys::write_file(&receipt(name), format!("{}\n", package.about).as_bytes()).map_err(|error| error.text())?;
         sys::write_file(&program, &data).map_err(|error| error.text())?;
+        sys::set_rights(&program, None, Some(0o755)).map_err(|error| error.text())?;
         println!("{name} kuruldu ({})", sys::human(data.len()));
     }
     Ok(())

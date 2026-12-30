@@ -2,7 +2,9 @@
 #![no_std]
 #![no_main]
 
+mod accounts;
 mod calendar;
+mod sha256;
 mod sys;
 
 use core::fmt::Write;
@@ -15,7 +17,7 @@ fn main(args: &str) {
         args,
         "lahrRSt1dFA",
         0,
-        "ls [-l boyut ve tarihle] [-a gizliler de] [-h okunaklı boyut] [-S boyuta göre] [-t yeniler önce] [-r ters] [-R alt klasörler] [-d] [ad...]",
+        "ls [-l izin, sahip, boyut ve tarihle] [-a gizliler de] [-h okunaklı boyut] [-S boyuta göre] [-t yeniler önce] [-r ters] [-R alt klasörler] [-d] [ad...]",
     );
     if options.names.is_empty() {
         options.names.push(".".into());
@@ -82,10 +84,13 @@ fn show(mut entries: Vec<Entry>, options: &Options, out: &mut Out) {
     if options.has('r') {
         entries.reverse();
     }
-    for Entry { name, size, time } in entries {
+    let accounts = if options.has('l') { accounts::all() } else { Vec::new() };
+    for Entry { name, size, time, rights } in entries {
         if options.has('l') {
             let size: String = if options.has('h') { sys::human(size) } else { sys::alloc::format!("{size}") };
-            let _ = write!(out, "{size}\t");
+            let kind = if name.ends_with('/') { 'd' } else { '-' };
+            let owner = accounts::name_of(&accounts, rights.owner);
+            let _ = write!(out, "{kind}{}\t{owner}\t{size}\t", sys::mode_text(rights.mode));
             calendar::show("%F %H:%M\t", time as i64, out);
         }
         out.line(name.as_bytes());

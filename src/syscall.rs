@@ -2,7 +2,7 @@
 
 use core::ptr;
 
-use crate::fs::{Error, NAME_SIZE, Name};
+use crate::fs::{ENTER, Error, NAME_SIZE, Name, READ};
 use crate::trap::Frame;
 use crate::pipe::Pipe;
 use crate::{keyboard, mem, net, print, program, random, sbi, storage, task};
@@ -40,6 +40,10 @@ const TASKS: usize = 28;
 const MEMORY: usize = 29;
 const SHUTDOWN: usize = 30;
 const SET_TIME: usize = 31;
+const SET_RIGHTS: usize = 32;
+const GET_USERS: usize = 33;
+const SET_USER: usize = 34;
+const START_SESSION: usize = 35;
 
 /// Returns the registers to continue with.
 pub fn handle(frame: *mut Frame) -> *mut Frame {
@@ -113,7 +117,10 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
         }
         KILL => task::kill(a0).then_some(0).ok_or(Error::NotFound),
         CHANGE_FOLDER => path(a0, a1).and_then(|name| {
-            storage::with(|fs| fs.has_folder(&name))?.then_some(()).ok_or(Error::NoFolder)?;
+            storage::with(|fs| {
+                fs.has_folder(&name)?.then_some(()).ok_or(Error::NoFolder)?;
+                fs.check_folder(&name, ENTER)
+            })?;
             *task::folder() = name;
             Ok(0)
         }),
@@ -136,6 +143,16 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                 last = id;
             }
         }
+        // Whose rights the program has and, in the upper half, who started it.
+        GET_USERS => {
+            let (user, real_user) = task::users();
+            Ok(user as usize | (real_user as usize) << 32)
+        }
+        SET_USER => task::set_user(a0 as u32).then_some(0).ok_or(Error::Denied),
+        START_SESSION => {
+            task::start_session();
+            Ok(0)
+        }
         MEMORY => Ok(mem::free_kb()),
         SHUTDOWN => sbi::shutdown(),
         SLEEP => {
@@ -154,7 +171,7 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
                 return task::schedule();
             }
         },
-        number @ (READ_FILE | WRITE_FILE | LIST..=RENAME | FILL | SAVE | SET_TIME) => file_call(number, a0, a1, a2, a3),
+        number @ (READ_FILE | WRITE_FILE | LIST..=RENAME | FILL | SAVE | SET_TIME | SET_RIGHTS) => file_call(number, a0, a1, a2, a3),
         number @ (SEND_FRAME | RECEIVE_FRAME | NET_ADDRESS) => net_call(number, a0, a1),
         TIME => Ok(mem::clock()),
         // Returns how many bytes it wrote, which can be fewer than asked for.
@@ -237,8 +254,9 @@ fn check_unused(name: &Name) -> Result<(), Error> {
     if task::folder().folder().starts_with(name.folder()) { Err(Error::InUse) } else { Ok(()) }
 }
 
-/// What a listing takes for each file: the name, padded with zeros, and the size.
-const LIST_ENTRY: usize = NAME_SIZE + 16;
+/// What a listing takes for each file: the name, padded with zeros, the size, the time and
+/// the rights.
+const LIST_ENTRY: usize = NAME_SIZE + 24;
 
 /// Files move as a whole between the disk and the program's buffer.
 fn file_call(number: usize, name: usize, name_len: usize, buf: usize, len: usize) -> Result<usize, Error> {
@@ -252,11 +270,13 @@ fn file_call(number: usize, name: usize, name_len: usize, buf: usize, len: usize
             LIST => {
                 let mut done = 0;
                 let mut result = Ok(());
-                fs.list(name, |name, file| {
+                fs.list(name, |name, file, rights| {
                     let mut entry = [0; LIST_ENTRY];
                     entry[..name.len()].copy_from_slice(name);
                     entry[NAME_SIZE..][..8].copy_from_slice(&file.size.to_le_bytes());
-                    entry[NAME_SIZE + 8..].copy_from_slice(&file.time.to_le_bytes());
+                    entry[NAME_SIZE + 8..][..8].copy_from_slice(&file.time.to_le_bytes());
+                    entry[NAME_SIZE + 16..][..4].copy_from_slice(&rights.owner.to_le_bytes());
+                    entry[NAME_SIZE + 20..].copy_from_slice(&rights.mode.to_le_bytes());
                     if done + LIST_ENTRY > len {
                         result = Err(Error::TooBig);
                     } else if buf.checked_add(done).and_then(|to| task::copy_to_user(to, &entry)).is_none() {
@@ -269,7 +289,7 @@ fn file_call(number: usize, name: usize, name_len: usize, buf: usize, len: usize
             // buf is the place of a pipe's end. FILL copies the file into the pipe, SAVE the pipe to the file.
             FILL => {
                 let pipe = pipe(buf).ok_or(Error::BadAddress)?;
-                let file = fs.open(name)?;
+                let file = fs.open(name, READ)?;
                 let mut done = 0;
                 while done < file.size {
                     let data = fs.data(file, done)?;
@@ -287,6 +307,11 @@ fn file_call(number: usize, name: usize, name_len: usize, buf: usize, len: usize
                 return fs.write(name, len, mem::clock(), take).map(|()| 0);
             }
             SET_TIME => return fs.set_time(name, buf).map(|()| 0),
+            // The biggest number keeps what it is.
+            SET_RIGHTS => {
+                let number = |value: usize| u32::try_from(value).ok();
+                return fs.set_rights(name, number(buf), number(len)).map(|()| 0);
+            }
             MAKE_FOLDER => return fs.make_folder(name, mem::clock()).map(|()| 0),
             // buf says what to remove: 0 a file, 1 an empty folder, 2 a folder with everything in it.
             REMOVE => {
@@ -302,7 +327,7 @@ fn file_call(number: usize, name: usize, name_len: usize, buf: usize, len: usize
             }
             _ => {}
         }
-        let file = fs.open(name)?;
+        let file = fs.open(name, READ)?;
         if file.size > len {
             return Err(Error::TooBig);
         }

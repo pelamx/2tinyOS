@@ -75,7 +75,7 @@ fn run(args: &str) -> Option<()> {
         if is_folder {
             entries.extend(sys::list(&folder).unwrap_or_default());
         }
-        for Entry { name, size, time } in entries {
+        for Entry { name, size, time, .. } in entries {
             let is_dir = name.ends_with('/');
             let name = name.trim_end_matches('/');
             let path = if name.is_empty() { folder.clone() } else { sys::join(&folder, name) };

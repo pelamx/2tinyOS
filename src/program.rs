@@ -3,26 +3,30 @@
 use core::{mem, slice};
 
 use crate::disk::Disk;
-use crate::fs::{Error, File, Fs, Name};
+use crate::fs::{AS_OWNER, ENTER, Error, File, Fs, Name};
 use crate::mem::{AddressSpace, MEMORY_START, PAGE_SIZE, W, X};
 use crate::pipe::Pipe;
 use crate::{storage, task};
 
-/// Looks for the program in the folder and then in /bin, starts it and returns its number.
+/// Looks for the program in /bin and then in the folder, starts it and returns its number.
 pub fn start(folder: &Name, name: &[u8], args: &[u8], pipes: [*mut Pipe; 2], job: usize) -> Result<usize, Error> {
     let loaded = storage::with(|fs| {
-        let mut path = Name::new(folder, name)?;
-        let file = match fs.open(&path) {
+        // A file in the folder must not take the place of a system program: it may be somebody else's.
+        let bin = Name::new(folder, b"/bin")?;
+        let mut path = Name::new(if name.contains(&b'/') { folder } else { &bin }, name)?;
+        let file = match fs.open(&path, ENTER) {
             Err(Error::NotFound | Error::IsFolder) if !name.contains(&b'/') => {
-                path = Name::new(&Name::new(folder, b"/bin")?, name)?;
-                fs.open(&path)
+                path = Name::new(folder, name)?;
+                fs.open(&path, ENTER)
             }
             result => result,
         }?;
-        Ok(load(fs, file, args).map(|program| (path, program)))
+        let rights = fs.rights(&path)?;
+        let owner = (rights.mode & AS_OWNER != 0).then_some(rights.owner);
+        Ok(load(fs, file, args).map(|program| (path, program, owner)))
     })?;
     loaded
-        .and_then(|(path, program)| task::spawn_user(&path, folder, program, args.len(), pipes, job))
+        .and_then(|(path, program, owner)| task::spawn_user(&path, folder, program, args.len(), pipes, job, owner))
         .ok_or(Error::NotProgram)
 }
 

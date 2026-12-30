@@ -23,12 +23,39 @@ const PARTS: usize = 14;
 #[repr(C)]
 struct Entry {
     name: [u8; NAME_SIZE],
-    /// Zeros, for an owner and permissions.
-    unused: [u8; 16],
+    rights: Rights,
+    unused: [u8; 8],
     file: File,
 }
 
 const _: () = assert!(size_of::<Entry>() == 256 && size_of::<Root>() <= 512);
+
+/// Who may do what with a file or folder.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Rights {
+    /// The user's number.
+    pub owner: u32,
+    /// As in Unix, but there are no groups: 0o700 is for the owner and 0o007 for everybody else.
+    pub mode: u32,
+}
+
+pub const READ: u32 = 4;
+pub const WRITE: u32 = 2;
+/// Starting a program, or using what is in a folder.
+pub const ENTER: u32 = 1;
+/// The program runs with the rights of its owner.
+pub const AS_OWNER: u32 = 0o4000;
+/// Marks a mode on the disk that was set. Without it, everybody may read and enter.
+const IS_SET: u32 = 0o100000;
+
+impl Rights {
+    /// Whether the user may do all of `wanted`. User 0 may do everything.
+    pub fn allow(&self, user: u32, wanted: u32) -> bool {
+        let shift = if self.owner == user { 6 } else { 0 };
+        user == 0 || self.mode >> shift & wanted == wanted
+    }
+}
 
 /// A run of blocks.
 #[repr(C)]
@@ -153,6 +180,7 @@ pub enum Error {
     InUse,
     NoMemory,
     NotProgram,
+    Denied,
 }
 
 impl Error {
@@ -172,6 +200,7 @@ impl Error {
             Error::NotEmpty => "klasör boş değil",
             Error::InUse => "içinde bulunduğun klasör",
             Error::NoMemory => "bellek dolu",
+            Error::Denied => "izin yok",
             Error::NotProgram => "yüklenemedi: dosya bozuk ya da bellek dolu",
         }
     }
@@ -185,7 +214,7 @@ impl Error {
         use Error::*;
         let all = [
             NotFound, BadName, TooBig, Full, Disk, NoDisk, BadAddress, NoNetwork, IsFolder, NoFolder, Exists, NotEmpty,
-            InUse, NoMemory, NotProgram,
+            InUse, NoMemory, NotProgram, Denied,
         ];
         all.into_iter().find(|error| error.code() == code).unwrap_or(Disk)
     }
@@ -196,6 +225,8 @@ pub struct Fs<D> {
     /// The block in the disk's buffer; 0 for none.
     loaded: usize,
     root: Root,
+    /// Whose rights count for what comes next.
+    pub user: u32,
 }
 
 impl<D: Disk> Fs<D> {
@@ -210,7 +241,7 @@ impl<D: Disk> Fs<D> {
         disk.buffer().fill(0);
         disk.write(1)?;
         let root = Root { magic: *MAGIC, directory: place(1), spare: place(2) };
-        let mut fs = Fs { disk, loaded: 0, root };
+        let mut fs = Fs { disk, loaded: 0, root, user: 0 };
         fs.store_root(root).ok()?;
         Some(fs)
     }
@@ -224,19 +255,36 @@ impl<D: Disk> Fs<D> {
         }
         // SAFETY: the buffer is aligned and long enough, and every bit pattern is a valid Root.
         let root = unsafe { *buffer.as_ptr().cast::<Root>() };
-        Some(Fs { disk, loaded: 0, root })
+        Some(Fs { disk, loaded: 0, root, user: 0 })
     }
 
     /// Calls `f` with the path and place of everything in a folder and in the folders inside it. The paths
-    /// start in the folder; those of folders end with a slash.
-    pub fn list(&mut self, folder: &Name, mut f: impl FnMut(&[u8], &File)) -> Result<(), Error> {
+    /// start in the folder; those of folders end with a slash. What the user may not see is left out.
+    pub fn list(&mut self, folder: &Name, mut f: impl FnMut(&[u8], &File, Rights)) -> Result<(), Error> {
         if !self.has_folder(folder)? {
             return Err(Error::NoFolder);
         }
+        self.check_folder(folder, READ)?;
+        // The folder inside this one that was checked last. Its files mostly follow each other.
+        let (mut inner, mut is_visible) = (*folder, true);
         for id in 0..self.entries() {
+            if self.user != 0 {
+                let path = self.entry(id)?.name;
+                let path = path.split(|&byte| byte == 0).next().unwrap_or(b"");
+                if !path.starts_with(folder.folder()) || path.len() == folder.len {
+                    continue;
+                }
+                let parent = Name::new(&Name::ROOT, path)?.parent();
+                if parent.folder() != inner.folder() {
+                    (inner, is_visible) = (parent, self.check_folder(&parent, READ).is_ok());
+                }
+                if !is_visible {
+                    continue;
+                }
+            }
             let entry = self.entry(id)?;
             if let Some(rest @ [_, ..]) = name(entry).strip_prefix(folder.folder()) {
-                f(rest, &entry.file);
+                f(rest, &entry.file, entry.rights());
             }
         }
         Ok(())
@@ -251,6 +299,49 @@ impl<D: Disk> Fs<D> {
         Ok(name.len == 0 || self.find_entry(name.folder())?.is_some())
     }
 
+    /// Checks the user's rights in a folder, and that the way to it is open.
+    pub fn check_folder(&mut self, folder: &Name, mut wanted: u32) -> Result<(), Error> {
+        let mut folder = *folder;
+        while self.user != 0 {
+            let rights = match folder.len {
+                0 => Rights { owner: 0, mode: 0o755 },
+                _ => {
+                    let id = self.find_entry(folder.folder())?.ok_or(Error::NoFolder)?;
+                    self.entry(id)?.rights()
+                }
+            };
+            if !rights.allow(self.user, wanted | ENTER) {
+                return Err(Error::Denied);
+            }
+            if folder.len == 0 {
+                break;
+            }
+            folder = folder.parent();
+            wanted = ENTER;
+        }
+        Ok(())
+    }
+
+    pub fn rights(&mut self, name: &Name) -> Result<Rights, Error> {
+        let id = self.find_any(name)?;
+        Ok(self.entry(id)?.rights())
+    }
+
+    /// Only the owner may change the mode, and only user 0 the owner. None keeps what it is.
+    pub fn set_rights(&mut self, name: &Name, owner: Option<u32>, mode: Option<u32>) -> Result<(), Error> {
+        let id = self.find_any(name)?;
+        let old = self.entry(id)?.rights();
+        self.check_folder(&name.parent(), ENTER)?;
+        if self.user != 0 && (self.user != old.owner || owner.is_some()) {
+            return Err(Error::Denied);
+        }
+        // A new owner must not lend rights without knowing.
+        let kept = if owner.is_some() { old.mode & !AS_OWNER } else { old.mode };
+        let mode = mode.unwrap_or(kept) & 0o7777;
+        self.entry(id)?.rights = Rights { owner: owner.unwrap_or(old.owner), mode: mode | IS_SET };
+        self.store(self.loaded)
+    }
+
     pub fn make_folder(&mut self, name: &Name, time: usize) -> Result<(), Error> {
         self.check_new(name)?;
         if self.find_entry(name.file())?.is_some() {
@@ -259,18 +350,27 @@ impl<D: Disk> Fs<D> {
         if name.len > NAME_SIZE {
             return Err(Error::BadName);
         }
+        self.check_folder(&name.parent(), WRITE)?;
         let id = self.free_entry()?;
-        self.set_entry(id, name.folder(), File { time, ..File::EMPTY })
+        self.set_entry(id, name.folder(), File { time, ..File::EMPTY }, Rights { owner: self.user, mode: 0o755 })
     }
 
     /// Removes a folder, and what is in it only if `all` is set.
     pub fn remove_folder(&mut self, folder: &Name, all: bool) -> Result<(), Error> {
         let own = self.find_entry(folder.folder())?.filter(|_| folder.len > 0).ok_or(Error::NoFolder)?;
+        self.check_folder(&folder.parent(), WRITE)?;
         if all {
+            // Everything inside must be the user's to remove.
+            for id in 0..self.entries() {
+                let entry = self.entry(id)?;
+                let (rights, name) = (entry.rights(), name(entry));
+                if name.starts_with(folder.folder()) && name.ends_with(b"/") && !rights.allow(self.user, WRITE | ENTER) {
+                    return Err(Error::Denied);
+                }
+            }
             return self.rewrite(0, |entry| {
                 if name(entry).starts_with(folder.folder()) {
-                    entry.name.fill(0);
-                    entry.file = File::EMPTY;
+                    entry.clear();
                 }
             });
         }
@@ -279,22 +379,31 @@ impl<D: Disk> Fs<D> {
                 return Err(Error::NotEmpty);
             }
         }
-        self.set_entry(own, b"", File::EMPTY)
+        self.clear_entry(own)
     }
 
     /// Changes when a file or folder was last changed.
     pub fn set_time(&mut self, name: &Name, time: usize) -> Result<(), Error> {
-        let id = match self.find(name) {
-            Err(Error::IsFolder) => self.find_entry(name.folder())?.ok_or(Error::IsFolder)?,
-            found => found?,
-        };
+        let id = self.find_any(name)?;
+        let rights = self.entry(id)?.rights();
+        self.check_folder(&name.parent(), ENTER)?;
+        if rights.owner != self.user && !rights.allow(self.user, WRITE) {
+            return Err(Error::Denied);
+        }
         self.entry(id)?.file.time = time;
         self.store(self.loaded)
     }
 
-    pub fn open(&mut self, name: &Name) -> Result<File, Error> {
+    /// Finds a file for reading or, with ENTER, for starting it.
+    pub fn open(&mut self, name: &Name, wanted: u32) -> Result<File, Error> {
         let id = self.find(name)?;
-        Ok(self.entry(id)?.file)
+        self.check_folder(&name.parent(), ENTER)?;
+        let user = self.user;
+        let entry = self.entry(id)?;
+        let rights = entry.rights();
+        // What nobody may start is not a program, not even for user 0.
+        let is_startable = wanted & ENTER == 0 || rights.mode & 0o111 != 0;
+        if rights.allow(user, wanted) && is_startable { Ok(entry.file) } else { Err(Error::Denied) }
     }
 
     /// The file's bytes from `offset` up to the end of that block.
@@ -314,9 +423,23 @@ impl<D: Disk> Fs<D> {
         mut fill: impl FnMut(usize, &mut [u8]) -> Option<()>,
     ) -> Result<(), Error> {
         self.check_new(name)?;
-        let id = match self.find_entry(name.file())? {
-            Some(id) => id,
-            None => self.free_entry()?,
+        let (id, rights) = match self.find_entry(name.file())? {
+            Some(id) => {
+                let mut rights = self.entry(id)?.rights();
+                self.check_folder(&name.parent(), ENTER)?;
+                if !rights.allow(self.user, WRITE) {
+                    return Err(Error::Denied);
+                }
+                // Nobody may put another program under the owner's rights.
+                if self.user != 0 {
+                    rights.mode &= !AS_OWNER;
+                }
+                (id, rights)
+            }
+            None => {
+                self.check_folder(&name.parent(), WRITE)?;
+                (self.free_entry()?, Rights { owner: self.user, mode: 0o644 })
+            }
         };
         let file = File { time, ..self.find_space(size)? };
         for offset in (0..size).step_by(BLOCK_SIZE) {
@@ -326,12 +449,13 @@ impl<D: Disk> Fs<D> {
             fill(offset, &mut buffer[..(size - offset).min(BLOCK_SIZE)]).ok_or(Error::BadAddress)?;
             self.store(file.block(offset / BLOCK_SIZE)?)?;
         }
-        self.set_entry(id, name.file(), file)
+        self.set_entry(id, name.file(), file, rights)
     }
 
     pub fn remove(&mut self, name: &Name) -> Result<(), Error> {
         let id = self.find(name)?;
-        self.set_entry(id, b"", File::EMPTY)
+        self.check_folder(&name.parent(), WRITE)?;
+        self.clear_entry(id)
     }
 
     /// Renames a file or folder, or moves it into `new` if that is a folder. A file replaces any file
@@ -342,23 +466,26 @@ impl<D: Disk> Fs<D> {
             new = Name::new(&new, old.last())?;
         }
         self.check_new(&new)?;
+        self.check_folder(&old.parent(), WRITE)?;
+        self.check_folder(&new.parent(), WRITE)?;
         let replaced = self.find_entry(new.file())?;
         let id = match self.find(old) {
             Err(Error::IsFolder) if replaced.is_some() => return Err(Error::Exists),
             Err(Error::IsFolder) => return self.rename_folder(old, &new),
             found => found?,
         };
-        let file = self.entry(id)?.file;
         match replaced {
             Some(other) if other != id => self.rewrite(0, |entry| {
                 if name(entry) == old.file() {
                     set_name(entry, new.file());
                 } else if name(entry) == new.file() {
-                    entry.name.fill(0);
-                    entry.file = File::EMPTY;
+                    entry.clear();
                 }
             }),
-            _ => self.set_entry(id, new.file(), file),
+            _ => {
+                set_name(self.entry(id)?, new.file());
+                self.store(self.loaded)
+            }
         }
     }
 
@@ -529,6 +656,14 @@ impl<D: Disk> Fs<D> {
         self.find_entry(name.file())?.ok_or(Error::NotFound)
     }
 
+    /// Finds a file or folder.
+    fn find_any(&mut self, name: &Name) -> Result<usize, Error> {
+        match self.find(name) {
+            Err(Error::IsFolder) => self.find_entry(name.folder())?.filter(|_| name.len > 0).ok_or(Error::IsFolder),
+            found => found,
+        }
+    }
+
     /// Finds the entry with this name; the empty name finds a free one.
     fn find_entry(&mut self, wanted: &[u8]) -> Result<Option<usize>, Error> {
         for id in 0..self.entries() {
@@ -546,10 +681,16 @@ impl<D: Disk> Fs<D> {
         Ok(unsafe { &mut *self.disk.buffer().as_mut_ptr().cast::<Entry>().add(id % ENTRIES_PER_BLOCK) })
     }
 
-    fn set_entry(&mut self, id: usize, name: &[u8], file: File) -> Result<(), Error> {
+    fn set_entry(&mut self, id: usize, name: &[u8], file: File, rights: Rights) -> Result<(), Error> {
         let entry = self.entry(id)?;
         set_name(entry, name);
         entry.file = file;
+        entry.rights = Rights { mode: rights.mode | IS_SET, ..rights };
+        self.store(self.loaded)
+    }
+
+    fn clear_entry(&mut self, id: usize) -> Result<(), Error> {
+        self.entry(id)?.clear();
         self.store(self.loaded)
     }
 
@@ -572,6 +713,17 @@ impl<D: Disk> Fs<D> {
 
 fn name(entry: &Entry) -> &[u8] {
     entry.name.split(|&byte| byte == 0).next().unwrap_or(b"")
+}
+
+impl Entry {
+    fn rights(&self) -> Rights {
+        let mode = if self.rights.mode & IS_SET == 0 { 0o755 } else { self.rights.mode & 0o7777 };
+        Rights { mode, ..self.rights }
+    }
+
+    fn clear(&mut self) {
+        *self = Entry { name: [0; NAME_SIZE], rights: Rights { owner: 0, mode: 0 }, unused: [0; 8], file: File::EMPTY };
+    }
 }
 
 fn set_name(entry: &mut Entry, name: &[u8]) {

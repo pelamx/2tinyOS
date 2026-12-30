@@ -113,14 +113,14 @@ fn expect(state: &State, change: &Change) -> State {
 
 fn read(fs: &mut Fs<Ram>) -> State {
     let mut state = State::new();
-    fs.list(&Name::ROOT, |path, file| {
+    fs.list(&Name::ROOT, |path, file, _| {
         let path = String::from_utf8(path.to_vec()).unwrap();
         assert!(state.insert(path, (vec![0; file.size], file.time)).is_none(), "a name is there twice");
     })
     .unwrap();
     for (path, (data, _)) in &mut state {
         if !path.ends_with('/') {
-            let file = fs.open(&name(path)).unwrap();
+            let file = fs.open(&name(path), fs::READ).unwrap();
             let mut done = 0;
             while done < data.len() {
                 let part = fs.data(file, done).unwrap();
@@ -154,8 +154,59 @@ fn test_pieces() {
     fs.remove_folder(&name("a"), true).unwrap();
 }
 
+fn test_rights() {
+    let blocks = Rc::new(RefCell::new(vec![[0; BLOCK_SIZE]; BLOCKS]));
+    let mut fs = Fs::format(Ram::new(&blocks, usize::MAX, 0)).unwrap();
+    let folder = |path: &str| Change::MakeFolder(path.into(), 0);
+    let write = |path: &str| Change::Write(path.into(), vec![1], 0);
+    let rename = |old: &str, new: &str| Change::Rename(old.into(), new.into());
+    let denied = Err(Error::Denied);
+    for path in ["home", "home/a", "home/b", "home/b/open"] {
+        run(&mut fs, &folder(path)).unwrap();
+    }
+    run(&mut fs, &write("system")).unwrap();
+    fs.set_rights(&name("system"), None, Some(fs::AS_OWNER | 0o755)).unwrap();
+    fs.set_rights(&name("home/a"), Some(1), Some(0o700)).unwrap();
+    fs.set_rights(&name("home/b"), Some(2), Some(0o700)).unwrap();
+    fs.set_rights(&name("home/b/open"), Some(2), Some(0o777)).unwrap();
+    fs.user = 2;
+    run(&mut fs, &write("home/b/secret")).unwrap();
+    run(&mut fs, &write("home/b/open/x")).unwrap();
+    fs.user = 1;
+    // Its own folder belongs to it, but nothing else.
+    run(&mut fs, &write("home/a/x")).unwrap();
+    run(&mut fs, &folder("home/a/c")).unwrap();
+    let (own, other) = (name("home/a/x"), name("home/b/secret"));
+    for change in [
+        write("new"), folder("new"), write("system"), write("home/b/secret"), write("home/b/open/x"), folder("home/b/c"),
+        Change::Remove("system".into()), Change::Remove("home/b/open/x".into()), Change::SetTime("system".into(), 1),
+        Change::RemoveFolder("home/b".into(), true), Change::RemoveFolder("home/a".into(), true),
+        rename("home/a/x", "home/b/open"), rename("home/b/open/x", "home/a"), rename("system", "home/a"), rename("home/a", "home/c"),
+    ] {
+        assert_eq!(run(&mut fs, &change), denied, "{change:?}");
+    }
+    assert!(fs.open(&other, fs::READ).is_err_and(|error| error == Error::Denied));
+    assert!(fs.open(&name("system"), fs::READ | fs::ENTER).is_ok());
+    assert!(fs.open(&own, fs::ENTER).is_err());
+    assert_eq!(fs.list(&name("home/b"), |_, _, _| ()), denied);
+    assert_eq!(fs.set_rights(&name("system"), None, Some(0o777)), denied);
+    assert_eq!(fs.set_rights(&own, Some(0), Some(fs::AS_OWNER | 0o755)), denied);
+    let mut names = vec![];
+    fs.list(&Name::ROOT, |path, _, _| names.push(String::from_utf8(path.to_vec()).unwrap())).unwrap();
+    names.sort();
+    assert_eq!(names, ["home/", "home/a/", "home/a/c/", "home/a/x", "home/b/", "system"]);
+    // A program loses its owner's rights when somebody else changes it.
+    fs.user = 0;
+    fs.set_rights(&name("system"), None, Some(fs::AS_OWNER | 0o777)).unwrap();
+    fs.user = 1;
+    run(&mut fs, &write("system")).unwrap();
+    assert_eq!(fs.rights(&name("system")).unwrap().mode, 0o777);
+    run(&mut fs, &Change::RemoveFolder("home/a/c".into(), true)).unwrap();
+}
+
 fn main() {
     test_pieces();
+    test_rights();
     let blocks = Rc::new(RefCell::new(vec![[0; BLOCK_SIZE]; BLOCKS]));
     let mut fs = Fs::format(Ram::new(&blocks, usize::MAX, 0)).unwrap();
     let mut state = State::new();

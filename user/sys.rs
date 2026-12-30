@@ -46,6 +46,10 @@ const TASKS: usize = 28;
 const MEMORY: usize = 29;
 const SHUTDOWN: usize = 30;
 const SET_TIME: usize = 31;
+const SET_RIGHTS: usize = 32;
+const GET_USERS: usize = 33;
+const SET_USER: usize = 34;
+const START_SESSION: usize = 35;
 
 fn syscall(number: usize, args: [usize; 4]) -> Result<usize, Error> {
     let ret: isize;
@@ -100,6 +104,11 @@ pub fn write_message(bytes: &[u8]) -> Result<(), Error> {
     if STATUS.load(Relaxed) == 0 {
         set_status(1);
     }
+    write_screen(bytes)
+}
+
+/// Prints on the screen even if there is a pipe.
+pub fn write_screen(bytes: &[u8]) -> Result<(), Error> {
     syscall(WRITE, [bytes.as_ptr().addr(), bytes.len(), 1, 0]).map(|_| ())
 }
 
@@ -181,16 +190,18 @@ pub fn change_folder(name: &str) -> Result<(), Error> {
 pub struct Task {
     pub id: usize,
     pub cpu_ms: usize,
+    pub user: u32,
     pub name: String,
 }
 
 pub fn tasks() -> Result<Vec<Task>, Error> {
     let data = read_growing(|buf| syscall(TASKS, [buf.as_mut_ptr().addr(), buf.len(), 0, 0]))?;
     let number = |bytes: &[u8]| bytes.try_into().map_or(0, usize::from_le_bytes);
-    let tasks = data.chunks_exact(16 + fs::NAME_SIZE).map(|entry| Task {
+    let tasks = data.chunks_exact(24 + fs::NAME_SIZE).map(|entry| Task {
         id: number(&entry[..8]),
         cpu_ms: number(&entry[8..16]),
-        name: padded(&entry[16..]),
+        user: number(&entry[16..24]) as u32,
+        name: padded(&entry[24..]),
     });
     Ok(tasks.collect())
 }
@@ -317,18 +328,21 @@ pub struct Entry {
     pub size: usize,
     /// When it last changed, in the same form as time(). For a folder, when it was made.
     pub time: usize,
+    pub rights: fs::Rights,
 }
 
 /// Everything in a folder and the folders inside it, sorted by name.
 pub fn list(folder: &str) -> Result<Vec<Entry>, Error> {
-    const SIZE: usize = fs::NAME_SIZE + 16;
+    const SIZE: usize = fs::NAME_SIZE + 24;
     let number = |bytes: &[u8]| bytes.try_into().map_or(0, usize::from_le_bytes);
     let data = read_growing(|buf| {
         syscall(LIST, [folder.as_ptr().addr(), folder.len(), buf.as_mut_ptr().addr(), buf.len()])
     })?;
     let entries = data.chunks_exact(SIZE).map(|entry| {
         let (name, rest) = entry.split_at(fs::NAME_SIZE);
-        Entry { name: padded(name), size: number(&rest[..8]), time: number(&rest[8..]) }
+        let half = |bytes: &[u8]| bytes.try_into().map_or(0, u32::from_le_bytes);
+        let rights = fs::Rights { owner: half(&rest[16..20]), mode: half(&rest[20..]) };
+        Entry { name: padded(name), size: number(&rest[..8]), time: number(&rest[8..16]), rights }
     });
     let mut entries: Vec<Entry> = entries.collect();
     entries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -337,6 +351,10 @@ pub fn list(folder: &str) -> Result<Vec<Entry>, Error> {
 
 pub fn is_folder(name: &str) -> bool {
     read_file(name, &mut []) == Err(Error::IsFolder)
+}
+
+pub fn is_readable(name: &str) -> bool {
+    matches!(read_file(name, &mut []), Ok(_) | Err(Error::TooBig))
 }
 
 pub fn exists(name: &str) -> bool {
@@ -369,6 +387,30 @@ pub fn walk(names: &[String], into_folders: bool) -> Vec<String> {
         }
     }
     files
+}
+
+/// The names, and with `all` also everything in those that are folders.
+pub fn with_inside(names: &[String], all: bool) -> Vec<String> {
+    let mut paths = Vec::new();
+    for name in names {
+        if all && is_folder(name) {
+            let entries = list(name).unwrap_or_default();
+            paths.extend(entries.iter().map(|entry| join(name, entry.name.trim_end_matches('/'))));
+        }
+        // The folder comes last: without its rights the rest may be out of reach.
+        paths.push(name.clone());
+    }
+    paths
+}
+
+/// A mode as in rwxr-xr-x.
+pub fn mode_text(mode: u32) -> String {
+    let letter = |i: u32| match (mode >> (8 - i) & 1, i) {
+        (_, 2) if mode & fs::AS_OWNER != 0 => 's',
+        (0, _) => '-',
+        _ => ['r', 'w', 'x'][i as usize % 3],
+    };
+    (0..9).map(letter).collect()
 }
 
 pub fn make_folder(name: &str) -> Result<(), Error> {
@@ -602,6 +644,28 @@ pub fn set_time(name: &str, time: usize) -> Result<(), Error> {
     syscall(SET_TIME, [name.as_ptr().addr(), name.len(), time, 0]).map(|_| ())
 }
 
+/// Changes who may use a file or folder; None keeps the owner or the mode.
+pub fn set_rights(name: &str, owner: Option<u32>, mode: Option<u32>) -> Result<(), Error> {
+    let number = |value: Option<u32>| value.map_or(usize::MAX, |value| value as usize);
+    syscall(SET_RIGHTS, [name.as_ptr().addr(), name.len(), number(owner), number(mode)]).map(|_| ())
+}
+
+/// The number of the user whose rights this program has, and of the one who started it.
+pub fn users() -> (u32, u32) {
+    let users = syscall(GET_USERS, [0; 4]).unwrap_or(0);
+    (users as u32, (users >> 32) as u32)
+}
+
+/// Gives this program and what it starts the rights of a user. Only user 0 may do that.
+pub fn set_user(user: u32) -> Result<(), Error> {
+    syscall(SET_USER, [user as usize, 0, 0, 0]).map(|_| ())
+}
+
+/// From now on Ctrl-C arrives as a key and does not stop this program.
+pub fn start_session() {
+    let _ = syscall(START_SESSION, [0; 4]);
+}
+
 /// What the list says about a file or folder.
 pub fn entry(name: &str) -> Option<Entry> {
     // The folder's own list does not have the folder, so look in the one around it.
@@ -614,7 +678,7 @@ pub fn entry(name: &str) -> Option<Entry> {
             _ => parts.push(part),
         }
     }
-    let Some(last) = parts.pop() else { return Some(Entry { name: "/".into(), size: 0, time: 0 }) };
+    let Some(last) = parts.pop() else { return Some(Entry { name: "/".into(), size: 0, time: 0, rights: fs::Rights { owner: 0, mode: 0o755 } }) };
     let folder = alloc::format!("/{}", parts.join("/"));
     list(&folder).ok()?.into_iter().find(|entry| entry.name.trim_end_matches('/') == last)
 }

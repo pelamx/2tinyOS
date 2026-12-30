@@ -10,7 +10,7 @@ use sys::{Options, Out};
 type Command = (&'static str, &'static str);
 
 /// Every command with what it does. test.sh checks that no program is missing.
-const GROUPS: [(&str, &[Command]); 8] = [
+const GROUPS: [(&str, &[Command]); 9] = [
     ("Kabuk", &[
         ("cd", "klasör değiştirir: cd belge, cd .., cd"),
         ("pwd", "bulunduğun klasörü yazar"),
@@ -41,6 +41,17 @@ const GROUPS: [(&str, &[Command]); 8] = [
         ("which", "komutun hangi dosya olduğunu söyler"),
         ("truncate", "dosyayı kısaltır ya da uzatır: truncate -s 100 a.txt"),
         ("split", "dosyayı parçalara böler: split -l 100 a.txt"),
+    ]),
+    ("Kullanıcı", &[
+        ("adduser", "kullanıcı ekler, ilkinden sonra açılışta parola sorulur: adduser ali"),
+        ("deluser", "kullanıcıyı siler: deluser ali"),
+        ("passwd", "parolayı değiştirir"),
+        ("su", "başka kullanıcıya geçer: su, su ali, su -c \"apt install 2048\""),
+        ("login", "ad ve parola sorar; sistem kendisi başlatır"),
+        ("whoami", "hangi kullanıcısın"),
+        ("id", "kullanıcının numarası"),
+        ("chmod", "izinleri değiştirir: chmod +x betik, chmod 600 gizli.txt"),
+        ("chown", "dosyayı başka kullanıcıya verir: chown ali a.txt"),
     ]),
     ("Okuma", &[
         ("cat", "dosyayı ekrana yazar: cat a.txt"),

@@ -96,10 +96,16 @@ fn main() {
         fs::Name::new(if is_program { &bin } else { &root }, &name)
             .and_then(|name| disk.write(&name, data.len(), time, fill))
             .unwrap_or_else(|e| panic!("{}: {}", String::from_utf8_lossy(&name), e.text()));
+        if is_program || data.starts_with(ELF) {
+            // These two ask for a password and then need more rights than who started them.
+            let mode = if is_program && [&b"su"[..], b"passwd"].contains(&&name[..]) { fs::AS_OWNER | 0o755 } else { 0o755 };
+            let folder = if is_program { &bin } else { &root };
+            disk.set_rights(&fs::Name::new(folder, &name).unwrap(), Some(0), Some(mode)).unwrap();
+        }
         // Programs used to be in the root. A file of the user's with the same name stays.
         let old = fs::Name::new(&root, &name).unwrap();
         if is_program
-            && let Ok(file) = disk.open(&old)
+            && let Ok(file) = disk.open(&old, 0)
             && disk.data(file, 0).unwrap().starts_with(ELF)
         {
             disk.remove(&old).unwrap();

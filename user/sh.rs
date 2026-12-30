@@ -2,8 +2,10 @@
 #![no_std]
 #![no_main]
 
+mod accounts;
 mod editor;
 mod parser;
+mod sha256;
 mod sys;
 
 use editor::Editor;
@@ -66,6 +68,10 @@ fn main(args: &str) {
         is_interactive: false,
         depth: 0,
     };
+    let own = sys::users().0;
+    if let Some(account) = accounts::all().into_iter().find(|account| account.id == own) {
+        shell.variables.extend([("USER".into(), account.name), ("HOME".into(), account.home)]);
+    }
     let text = match words.first().map(String::as_str) {
         None if !sys::has_input() => {
             shell.is_interactive = true;
@@ -100,10 +106,12 @@ fn main(args: &str) {
 impl Shell {
     /// Reads commands from the keyboard.
     fn talk(&mut self) {
+        sys::start_session();
         let mut editor = Editor::default();
+        let user = self.variable("USER").filter(|_| sys::users().0 != 0).map_or(String::new(), |user| user + " ");
         while self.jump != Some(Jump::Exit) {
             self.jump = None;
-            let prompt = format!("{}> ", &sys::folder()[1..]);
+            let prompt = format!("{user}{}> ", &sys::folder()[1..]);
             let Some(mut text) = editor.read_line(&prompt) else { continue };
             // Its text may contain anything, also | and >.
             let line = text.trim();
@@ -362,6 +370,9 @@ impl Shell {
         }
         match result {
             Ok(id) => return Some(id),
+            Err(Error::Denied) if sys::is_readable(&words[0]) => {
+                eprintln!("{}: çalıştırma izni yok, vermek için: chmod +x {}", words[0], words[0])
+            }
             Err(Error::NotFound) => eprintln!("bilinmeyen komut: {} (help yaz)", words[0]),
             Err(error) => sys::complain(&words[0], error),
         }
@@ -506,13 +517,17 @@ impl Shell {
         let first = args.first().map(String::as_str);
         let number = first.and_then(|word| word.parse::<usize>().ok());
         self.status = match name.as_str() {
-            "cd" => match sys::change_folder(first.unwrap_or("/")) {
-                Ok(()) => 0,
-                Err(error) => {
-                    sys::complain(first.unwrap_or("/"), error);
-                    1
+            "cd" => {
+                let home = self.variable("HOME").unwrap_or("/".into());
+                let folder = first.unwrap_or(&home);
+                match sys::change_folder(folder) {
+                    Ok(()) => 0,
+                    Err(error) => {
+                        sys::complain(folder, error);
+                        1
+                    }
                 }
-            },
+            }
             "pwd" => print(io, &format!("{}\n", sys::folder())),
             "write" => self.write(first.unwrap_or(""), &args.get(1..).unwrap_or(&[]).join(" ")),
             "true" | ":" => 0,
@@ -664,6 +679,15 @@ impl Shell {
         let mut field: Option<Vec<Char>> = None;
         let mut in_quotes = false;
         let mut i = 0;
+        if text.first() == Some(&'~') && matches!(text.get(1), None | Some('/')) {
+            let home = self.variable("HOME").unwrap_or_default();
+            field = Some(home.trim_end_matches('/').chars().map(|c| (c, true)).collect());
+            // The root's own name is only a slash.
+            if home == "/" && text.len() == 1 {
+                field = Some(vec![('/', true)]);
+            }
+            i = 1;
+        }
         while i < text.len() {
             let c = text[i];
             i += 1;
@@ -895,8 +919,15 @@ fn test(args: &[String]) -> Option<bool> {
         ["-z", word] => word.is_empty(),
         ["-e", name] => sys::exists(name),
         ["-d", name] => sys::is_folder(name),
-        // There are no permissions, so everything can be read and written.
-        ["-f" | "-r" | "-w" | "-x", name] => sys::exists(name) && !sys::is_folder(name),
+        ["-f", name] => sys::exists(name) && !sys::is_folder(name),
+        [sign @ ("-r" | "-w" | "-x"), name] => {
+            let wanted = match *sign {
+                "-r" => sys::fs::READ,
+                "-w" => sys::fs::WRITE,
+                _ => sys::fs::ENTER,
+            };
+            sys::entry(name).is_some_and(|entry| entry.rights.allow(sys::users().0, wanted))
+        }
         ["-s", name] => sys::read_file(name, &mut []) == Err(Error::TooBig),
         [a, "=" | "==", b] => a == b,
         [a, "!=", b] => a != b,
