@@ -82,6 +82,11 @@ expect '6 loop.[0-9]{3,} ms işlemci'
 expect '0: durdurulamaz'
 no_leak
 
+boot 'hack job\recho sonra $?\r' 'ps\rshutdown\r'
+expect 'çekirdek, başkasının işine girmeyi reddetti'
+expect 'sonra 0'
+printf '%s\n' "$out" | grep -qE '^[0-9]+ loop' && fail 'hack left a program behind'
+
 boot 'write not.txt eski ve daha uzun bir yazı\rwrite not.txt kalıcı yazı\rwrite sil.txt x\rrm sil.txt\r' \
     'cat sil.txt\rwrite\rhead -c 100 /bin/hello > bozuk\rchmod +x bozuk\r./bozuk\rrm bozuk\rcat /bin/hello\rshutdown\r'
 expect 'sil.txt: dosya bulunamadı'
