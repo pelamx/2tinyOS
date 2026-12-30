@@ -2,6 +2,7 @@
 #![no_main]
 
 mod builtins;
+mod console;
 mod disk;
 #[allow(dead_code)] // mkdisk and the user programs use the rest
 mod fs;
@@ -14,7 +15,6 @@ mod random;
 mod sbi;
 #[cfg(feature = "selftest")]
 mod selftest;
-mod shell;
 mod storage;
 mod syscall;
 mod task;
@@ -46,7 +46,7 @@ extern "C" fn kmain() -> ! {
     if !storage::init() {
         print!(fs::Error::NoDisk.text(), "\n");
     }
-    shell::run()
+    console::run()
 }
 
 #[panic_handler]

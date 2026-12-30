@@ -64,6 +64,15 @@ pub fn alloc() -> Option<&'static mut Page> {
     }
 }
 
+/// Returns pages in a row for the trap stack of a core, or None when memory is full.
+pub fn alloc_stack() -> Option<[&'static mut Page; 2]> {
+    let count = FREE_PAGES.load(Relaxed).checked_sub(2)?;
+    FREE_PAGES.store(count, Relaxed);
+    let start = UNUSED.fetch_add(2 * PAGE_SIZE, Relaxed) as *mut Page;
+    // SAFETY: init calls this before anything else was freed, so the free pages are the unused ones.
+    unsafe { Some([&mut *start, &mut *start.add(1)]) }
+}
+
 pub fn free(page: &'static mut Page) {
     page.0[0] = FREE.load(Relaxed) as u64;
     FREE.store(page, Relaxed);

@@ -1,4 +1,4 @@
-//! Keys typed while a program runs. The program takes them, and the shell gets what is left.
+//! Keys on their way from the console to the program in the foreground, which is mostly the shell.
 
 /// A ring buffer; the u8 positions wrap around by themselves.
 struct Queue {
@@ -32,6 +32,21 @@ pub fn pop() -> Option<u8> {
     let byte = queue.bytes[queue.start as usize];
     queue.start = queue.start.wrapping_add(1);
     Some(byte)
+}
+
+/// Whether this key was pressed. If so, it goes, and so does everything typed before it.
+pub fn skip_past(key: u8) -> bool {
+    let queue = queue();
+    let mut at = queue.start;
+    while at != queue.end {
+        let byte = queue.bytes[at as usize];
+        at = at.wrapping_add(1);
+        if byte == key {
+            queue.start = at;
+            return true;
+        }
+    }
+    false
 }
 
 /// True when the program falls behind and new keys should come in slowly.

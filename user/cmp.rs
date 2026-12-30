@@ -11,6 +11,9 @@ fn main(args: &str) {
     let options = Options::new(args, "l", 2, "cmp [-l bütün farklı baytlar] <ad> <ad>");
     let [a, b] = options.names.as_slice() else { options.fail() };
     let (first, second) = (sys::load(a), sys::load(b));
+    if first != second {
+        sys::set_status(1);
+    }
     let mut differences = first.iter().zip(second).enumerate().filter(|(_, (a, b))| a != b);
     let mut out = Out::default();
     if options.has('l') {

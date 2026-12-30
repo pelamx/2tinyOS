@@ -44,6 +44,7 @@ fn main(args: &str) {
     if changes.is_empty() {
         return;
     }
+    sys::set_status(1);
     let is_binary = old_data.contains(&0) || new_data.contains(&0);
     if options.has('q') || is_binary {
         return println!("{old_name} ve {new_name} farklı");

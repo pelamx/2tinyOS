@@ -1,7 +1,8 @@
-//! The mounted disk, shared by the shell and the system calls.
+//! The mounted disk.
 
 use crate::disk::Disk;
 use crate::fs::{Error, Fs};
+use crate::task;
 
 static mut FS: Option<Fs<Disk>> = None;
 
@@ -14,9 +15,11 @@ pub fn init() -> bool {
     found
 }
 
-/// Runs `f` with the file system. Calls must not be nested.
+/// Runs `f` with the file system and the rights of the current program. Calls must not be nested.
 // shortcut: everything else waits during disk access; needs a sleeping lock on slow disks
 pub fn with<R>(f: impl FnOnce(&mut Fs<Disk>) -> Result<R, Error>) -> Result<R, Error> {
     // SAFETY: kernel code holds the lock in trap.rs.
-    unsafe { f((*&raw mut FS).as_mut().ok_or(Error::NoDisk)?) }
+    let fs = unsafe { (*&raw mut FS).as_mut().ok_or(Error::NoDisk)? };
+    fs.user = task::users().0;
+    f(fs)
 }

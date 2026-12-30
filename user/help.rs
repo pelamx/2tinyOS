@@ -10,11 +10,13 @@ use sys::{Options, Out};
 type Command = (&'static str, &'static str);
 
 /// Every command with what it does. test.sh checks that no program is missing.
-const GROUPS: [(&str, &[Command]); 8] = [
+const GROUPS: [(&str, &[Command]); 9] = [
     ("Kabuk", &[
         ("cd", "klasör değiştirir: cd belge, cd .., cd"),
         ("pwd", "bulunduğun klasörü yazar"),
         ("write", "dosyaya tek satır yazar: write not.txt merhaba"),
+        ("sh", "betik çalıştırır: sh betik.sh; dili için README'ye bak"),
+        ("xargs", "gelen adları komuta parametre yapar: ls | xargs wc"),
         ("ps", "çalışan görevleri listeler"),
         ("kill", "bir görevi durdurur: kill 3"),
         ("mem", "boş belleği yazar"),
@@ -39,6 +41,17 @@ const GROUPS: [(&str, &[Command]); 8] = [
         ("which", "komutun hangi dosya olduğunu söyler"),
         ("truncate", "dosyayı kısaltır ya da uzatır: truncate -s 100 a.txt"),
         ("split", "dosyayı parçalara böler: split -l 100 a.txt"),
+    ]),
+    ("Kullanıcı", &[
+        ("adduser", "kullanıcı ekler, ilkinden sonra açılışta parola sorulur: adduser ali"),
+        ("deluser", "kullanıcıyı siler: deluser ali"),
+        ("passwd", "parolayı değiştirir"),
+        ("su", "başka kullanıcıya geçer: su, su ali, su -c \"apt install 2048\""),
+        ("login", "ad ve parola sorar; sistem kendisi başlatır"),
+        ("whoami", "hangi kullanıcısın"),
+        ("id", "kullanıcının numarası"),
+        ("chmod", "izinleri değiştirir: chmod +x betik, chmod 600 gizli.txt"),
+        ("chown", "dosyayı başka kullanıcıya verir: chown ali a.txt"),
     ]),
     ("Okuma", &[
         ("cat", "dosyayı ekrana yazar: cat a.txt"),
@@ -111,6 +124,10 @@ const TIPS: &str = "
   a | b     Boru: a programının çıktısını b programına verir
   a > ad    çıktıyı dosyaya yazar (>> sonuna ekler, < dosyadan okur)
   a &       arka planda çalıştırır
+  a && b    b yalnızca a başarılıysa çalışır (a || b: başarısızsa, a; b: her durumda)
+  *.txt     adı .txt ile biten bütün dosyalar
+  X=5       değişken; echo $X ile okunur
+  Tab       adı tamamlar, yukarı ok önceki komutu getirir
   Ctrl-C    çalışan programı durdurur
 
   help ls   komutun ne yaptığı     ls --help   bütün seçenekleri
