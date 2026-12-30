@@ -747,7 +747,10 @@ expect '[0-9]+: durdurulamaz'
 expect 'parola değişti'
 expect '42'
 # Whoever ends their own login is out, and nothing they started gets the next password.
-boot 'ali\ryeni\r' 'loop &\rsh\r' 'kill 1\r' 'root\rkok1\r' 'whoami\rps | grep -c " sh"\rcp -v /etc/passwords /kopya\rls -l /kopya\recho once$(ps | grep -c loop)\rdeluser -r ali\recho sonra$(ps | grep -c loop)\rls /home | wc -l\rshutdown\r'
+boot 'ali\ryeni\r' 'login\rali\ryeni\r' 'loop &\rsh\r' 'kill 1\r' 'root\rkok1\r' 'whoami\rps | grep -c " sh"\rcp -v /etc/passwords /kopya\rls -l /kopya\recho once$(ps | grep -c loop)\rdeluser -r ali\recho sonra$(ps | grep -c loop)\rls /home | wc -l\rshutdown\r'
+# Without root's rights it cannot read the passwords. That must end it, and not look like an empty file:
+# passwd uses the same function and would save the file without the other users.
+expect '/etc/passwords: izin yok'
 expect 'Merhaba root! .*'
 expect 'root'
 expect '1'
