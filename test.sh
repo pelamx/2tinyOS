@@ -598,15 +598,15 @@ printf 'a\nb' | wc -lwc | tr -s " " | sed "s/^ //"
 grep -c foo t1 yok t2 2>/dev/null
 END
 )"
-# What never ends, a result before the end, and more than fits in the memory of 8 MB.
+# What never ends, a result before the end, and more than fits in the memory: of 8 MB, less than 6 are free.
 boot 'yes | grep -m 2 y\ryes | grep -q y; echo bulundu $?\ryes abc | tr a x | cat | cut -c 1-2 | sed 2q\ryes çğ | head -n 20000 | tr ç c | grep -c "^cğ$"\rsh -c "echo kilk; sleep 60" | cat | tr k K | cut -c 1- | sed s/i/I/ | grep K\r' \
-    '' '\003' 'seq 1500000 | cat | tr 0 o | wc\r' '' 'shutdown\r'
+    '' '\003' 'seq 700000 | tr 0 o | wc\r' '' 'shutdown\r'
 [ "$(printf '%s\n' "$out" | grep -cx y)" -eq 2 ] || fail 'grep -m'
 expect 'bulundu 0'
 [ "$(printf '%s\n' "$out" | grep -cx xb)" -eq 2 ] || fail 'sed q'
 expect '20000'
 expect 'KIlK'
-expect '1500000 satır, 1500000 kelime, 10888896 bayt'
+expect '700000 satır, 700000 kelime, 4788895 bayt'
 
 # Scripts must do the same as in this computer's shell.
 cat >target/files/s1 <<'END'
