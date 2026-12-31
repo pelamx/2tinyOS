@@ -3,7 +3,7 @@
 # After a change, commit the results too: apt downloads them from the main branch on GitHub.
 set -e
 cd "$(dirname "$0")"
-export PATH="$(brew --prefix rustup)/bin:$PATH"
+! command -v brew >/dev/null || export PATH="$(brew --prefix rustup)/bin:$PATH"
 for source in packages/src/*.rs; do
     name=$(basename "$source" .rs)
     rustc --edition=2024 -Copt-level=z -Clto -Ccodegen-units=1 -Cpanic=abort -Cstrip=symbols -Clink-arg=-Tuser/user.ld -Clink-arg=--nmagic \

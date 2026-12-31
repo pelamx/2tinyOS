@@ -3,7 +3,7 @@
 # Builds the kernel, compresses it, and wraps it in the self-extracting boot stub.
 set -e
 cd "$(dirname "$0")"
-export PATH="$(brew --prefix rustup)/bin:$PATH"
+! command -v brew >/dev/null || export PATH="$(brew --prefix rustup)/bin:$PATH"
 out=$1
 shift
 cargo build --release "$@" >&2

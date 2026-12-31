@@ -2,7 +2,7 @@
 # Boots the kernel in QEMU, types commands and checks the replies.
 cd "$(dirname "$0")" || exit 1
 export LC_ALL=C # the editor may draw half a character, which other locales reject
-export PATH="$(brew --prefix rustup)/bin:$PATH"
+! command -v brew >/dev/null || export PATH="$(brew --prefix rustup)/bin:$PATH"
 image=target/test-os.img
 ./build-img.sh "$image" || exit 1
 
