@@ -55,10 +55,10 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             task::exit_current(a0 as u8);
             return task::schedule();
         }
-        // a2 is 0 for the output, 1 for messages that belong on the screen even if there is a pipe, or the
-        // writer's end of a pipe the program made.
+        // a2 is 0 for the output, 1 for the screen even if there is a pipe, 3 for messages, or the writer's
+        // end of a pipe the program made.
         WRITE => match pipe(if a2 == 0 { 1 } else { a2 }).filter(|_| a2 != 1) {
-            None if a2 > 1 => Err(Error::BadAddress),
+            None if a2 > 3 => Err(Error::BadAddress),
             None => task::print_user(a0, a1, None).map(|()| a1).ok_or(Error::BadAddress),
             // Nobody will read it, so the program is done.
             Some(pipe) if pipe.readers == 0 => {
@@ -103,8 +103,8 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             task::close_pipe(a0);
             Ok(0)
         }
-        // a2 has the ends for the input and, times 256, the output.
-        SPAWN => spawn(a0, a1, [a2 & 255, a2 >> 8], a3),
+        // a2 has a byte each for the ends for the input, the output and messages.
+        SPAWN => spawn(a0, a1, [a2 & 255, a2 >> 8 & 255, a2 >> 16 & 255], a3),
         // Returns the exit status.
         WAIT if task::is_alive(a0) => {
             task::set_sleep(1);
@@ -191,7 +191,7 @@ fn pipe(place: usize) -> Option<&'static mut Pipe> {
 }
 
 /// The program's memory at `start` has the name of the new one and its arguments, with zeros between.
-fn spawn(start: usize, len: usize, pipes: [usize; 2], job: usize) -> Result<usize, Error> {
+fn spawn(start: usize, len: usize, pipes: [usize; 3], job: usize) -> Result<usize, Error> {
     // The stack for system calls is too small for this.
     let page = mem::alloc().ok_or(Error::NoMemory)?;
     // SAFETY: a page is that many bytes, and every value is valid for them.
@@ -204,7 +204,7 @@ fn spawn(start: usize, len: usize, pipes: [usize; 2], job: usize) -> Result<usiz
     result
 }
 
-fn spawn_from(buf: &mut [u8], start: usize, pipes: [usize; 2], job: usize) -> Result<usize, Error> {
+fn spawn_from(buf: &mut [u8], start: usize, pipes: [usize; 3], job: usize) -> Result<usize, Error> {
     task::copy_from_user(start, buf).ok_or(Error::BadAddress)?;
     let end = buf.iter().position(|&byte| byte == 0).unwrap_or(buf.len());
     let args = buf.get(end + 1..).unwrap_or(&[]);

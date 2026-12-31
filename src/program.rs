@@ -9,7 +9,7 @@ use crate::pipe::Pipe;
 use crate::{storage, task};
 
 /// Looks for the program in /bin and then in the folder, starts it and returns its number.
-pub fn start(folder: &Name, name: &[u8], args: &[u8], pipes: [*mut Pipe; 2], job: usize) -> Result<usize, Error> {
+pub fn start(folder: &Name, name: &[u8], args: &[u8], pipes: [*mut Pipe; 3], job: usize) -> Result<usize, Error> {
     let loaded = storage::with(|fs| {
         // A file in the folder must not take the place of a system program: it may be somebody else's.
         let bin = Name::new(folder, b"/bin")?;

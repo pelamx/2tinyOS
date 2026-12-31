@@ -168,7 +168,7 @@ pub fn spawn_user(
     folder: &Name,
     (space, entry): (AddressSpace, usize),
     args_len: usize,
-    pipes: [*mut Pipe; 2],
+    pipes: [*mut Pipe; 3],
     job: usize,
     owner: Option<u32>,
 ) -> Option<usize> {
@@ -189,9 +189,10 @@ pub fn spawn_user(
         task.frame = frame;
         task.name = *name;
         task.folder = *folder;
-        for (i, pipe) in pipes.into_iter().enumerate() {
-            pipe::share(pipe, i == 1);
-            task.pipes[i] = pipe;
+        // Writers' ends have odd places, so 2 stays empty.
+        for (place, pipe) in [0, 1, 3].into_iter().zip(pipes) {
+            pipe::share(pipe, place != 0);
+            task.pipes[place] = pipe;
         }
         task.space = Some(space);
         task.next = table.console;
@@ -364,7 +365,7 @@ pub fn pipe(place: usize) -> *mut Pipe {
 pub fn add_pipe(limit: usize) -> Option<usize> {
     // SAFETY: as in current_space.
     let pipes = unsafe { &mut (*current()).pipes };
-    let place = (2..MAX_PIPES).step_by(2).find(|&i| pipes[i].is_null() && pipes[i + 1].is_null())?;
+    let place = (4..MAX_PIPES).step_by(2).find(|&i| pipes[i].is_null() && pipes[i + 1].is_null())?;
     let pipe = ptr::from_mut(pipe::new(limit)?);
     (pipes[place], pipes[place + 1]) = (pipe, pipe);
     Some(place)
