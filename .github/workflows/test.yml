@@ -7,11 +7,11 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: macos-26 # test.sh needs Homebrew, as on the developer's computer
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: brew install qemu rustup
+      - run: sudo apt-get update && sudo apt-get install -y qemu-system-riscv opensbi vim
       - run: ./test.sh
