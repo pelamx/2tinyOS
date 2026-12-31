@@ -29,13 +29,10 @@ fn main(args: &str) {
     if has_second && to.is_empty() {
         options.fail();
     }
-    let Ok(text) = str::from_utf8(sys::load(name)) else {
-        return eprintln!("metin değil");
-    };
     let is_outside = options.has('c');
     let mut out = Out::default();
     let mut previous = None;
-    for c in text.chars() {
+    let mut change = |out: &mut Out, c: char| {
         // The place in the first set. A short second set repeats its last character.
         let place = match from.iter().rposition(|&other| other == c) {
             Some(_) if is_outside => None,
@@ -43,16 +40,31 @@ fn main(args: &str) {
             place => place,
         };
         let new = match place {
-            Some(_) if is_deleting => continue,
+            Some(_) if is_deleting => return,
             Some(place) if has_second && !is_deleting => to[place.min(to.len() - 1)],
             _ => c,
         };
         let is_squeezed = options.has('s') && if has_second { to.contains(&new) } else { place.is_some() };
         if is_squeezed && previous == Some(new) {
-            continue;
+            return;
         }
         previous = Some(new);
         out.put(new.encode_utf8(&mut [0; 4]).as_bytes());
+    };
+    // What is left of a part: the start of a character, or something that is no text.
+    let mut rest = Vec::new();
+    sys::each_part(name, &mut out, |out, part| {
+        rest.extend_from_slice(part);
+        let (len, is_text) = match str::from_utf8(&rest) {
+            Ok(text) => (text.len(), true),
+            Err(error) => (error.valid_up_to(), error.error_len().is_none()),
+        };
+        str::from_utf8(&rest[..len]).unwrap_or("").chars().for_each(|c| change(out, c));
+        rest.drain(..len);
+        is_text
+    });
+    if !rest.is_empty() {
+        eprintln!("metin değil");
     }
 }
 

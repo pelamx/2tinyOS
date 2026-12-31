@@ -19,7 +19,7 @@ fn main(args: &str) {
         _ => options.fail(),
     };
     let mut out = Out::default();
-    for line in options.files().flat_map(|(_, data)| sys::lines(data)) {
+    let mut cut = |out: &mut Out, line: &[u8]| {
         let mut result = Vec::new();
         if kind == 'f' {
             let parts = Parts { rest: Some(line), separator };
@@ -28,7 +28,7 @@ fn main(args: &str) {
                 if !options.has('s') {
                     out.line(line);
                 }
-                continue;
+                return true;
             }
             for (n, (_, part)) in parts.enumerate().filter(|&(i, _)| is_chosen(i)).enumerate() {
                 if n > 0 {
@@ -47,6 +47,10 @@ fn main(args: &str) {
             }
         }
         out.line(&result);
+        true
+    };
+    for name in &options.names {
+        sys::each_line(name, &mut out, &mut cut);
     }
 }
 

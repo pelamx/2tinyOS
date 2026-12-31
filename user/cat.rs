@@ -12,13 +12,23 @@ fn main(args: &str) {
     let mut out = Out::default();
     let mut number = 0;
     let mut was_empty = false;
+    if !"nbsE".chars().any(|option| options.has(option)) {
+        for name in &options.names {
+            sys::each_part(name, &mut out, |out, data| {
+                let is_text = !data.contains(&0) || sys::has_output();
+                if is_text {
+                    out.put(data);
+                } else {
+                    eprintln!("{name}: metin değil");
+                }
+                is_text
+            });
+        }
+        return;
+    }
     for (name, data) in options.files() {
         if data.contains(&0) && !sys::has_output() {
             eprintln!("{name}: metin değil");
-            continue;
-        }
-        if !"nbsE".chars().any(|option| options.has(option)) {
-            out.put(data);
             continue;
         }
         for line in data.split_inclusive(|&byte| byte == b'\n') {

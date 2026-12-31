@@ -334,6 +334,64 @@ pub fn lines(data: &[u8]) -> impl DoubleEndedIterator<Item = &[u8]> {
     data.split_inclusive(|&byte| byte == b'\n').map(|line| line.strip_suffix(b"\n").unwrap_or(line))
 }
 
+/// Passes a file on to `f`, or what comes from a pipe part by part as it arrives, and shows after each part
+/// what `f` has printed. `f` returns whether to go on. False means it could not be read, after a message.
+pub fn each_part(name: &str, out: &mut Out, mut f: impl FnMut(&mut Out, &[u8]) -> bool) -> bool {
+    if name != "-" || !has_input() {
+        let data = try_load(name);
+        data.is_some_and(|data| {
+            f(out, data);
+            true
+        })
+    } else {
+        let mut part = alloc::vec![0; 16 << 10];
+        loop {
+            match read_from(INPUT, &mut part) {
+                Ok(0) => return true,
+                Ok(len) => {
+                    let goes_on = f(out, &part[..len]);
+                    out.flush();
+                    if !goes_on {
+                        return true;
+                    }
+                }
+                Err(error) => {
+                    complain(name, error);
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+/// Like each_part, but line by line, without their ends.
+pub fn each_line(name: &str, out: &mut Out, mut f: impl FnMut(&mut Out, &[u8]) -> bool) -> bool {
+    // The start of a line whose end has not arrived yet.
+    let mut start = Vec::new();
+    let mut goes_on = true;
+    let is_read = each_part(name, out, |out, mut part| {
+        while goes_on && let Some(end) = part.iter().position(|&byte| byte == b'\n') {
+            goes_on = if start.is_empty() {
+                f(out, &part[..end])
+            } else {
+                start.extend_from_slice(&part[..end]);
+                let goes_on = f(out, &start);
+                start.clear();
+                goes_on
+            };
+            part = &part[end + 1..];
+        }
+        if goes_on {
+            start.extend_from_slice(part);
+        }
+        goes_on
+    });
+    if goes_on && !start.is_empty() {
+        f(out, &start);
+    }
+    is_read
+}
+
 /// Something in a folder. The name starts in that folder; a folder's ends with a slash.
 pub struct Entry {
     pub name: String,

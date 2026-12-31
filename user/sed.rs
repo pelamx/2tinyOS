@@ -60,73 +60,113 @@ fn main(args: &str) {
         options.fail()
     };
 
-    let files: Vec<_> = options.files().collect();
+    let is_silent = options.has('n');
     if !options.has('i') {
-        let lines: Vec<&[u8]> = files.iter().flat_map(|(_, data)| sys::lines(data)).collect();
-        let result = run(&mut commands, &lines, options.has('n'));
-        return Out::default().put(&result);
+        return stream(&mut commands, &options.names, is_silent);
     }
-    for (name, data) in files {
+    for (name, data) in options.files() {
         commands.iter_mut().for_each(|command| command.is_inside = false);
-        let lines: Vec<&[u8]> = sys::lines(data).collect();
-        let result = run(&mut commands, &lines, options.has('n'));
+        let mut result = Vec::new();
+        let mut lines = sys::lines(data).enumerate().peekable();
+        while let Some((i, line)) = lines.next() {
+            // After q the rest is dropped, as in other seds.
+            if !run(&mut commands, line, i + 1, lines.peek().is_none(), is_silent, &mut result) {
+                break;
+            }
+        }
         if let Err(error) = sys::write_file(name, &result) {
             sys::complain(name, error);
         }
     }
 }
 
-fn run(commands: &mut [Command], lines: &[&[u8]], is_silent: bool) -> Vec<u8> {
-    let mut out = Vec::new();
+/// Prints the result for the files, which count as one.
+fn stream(commands: &mut [Command], names: &[String], is_silent: bool) {
+    // Only the next line tells whether one is the last, so with a $ everything comes one line later.
+    let waits = commands.iter().any(|command| {
+        [&command.from, &command.to].into_iter().any(|address| matches!(address, Some(Address::Last)))
+    });
+    let mut out = Out::default();
+    let mut waiting: Option<Vec<u8>> = None;
+    let mut number = 0;
+    let mut goes_on = true;
+    let mut edit = |out: &mut Out, line: &[u8], is_last: bool| {
+        number += 1;
+        let mut result = Vec::new();
+        let goes_on = run(commands, line, number, is_last, is_silent, &mut result);
+        out.put(&result);
+        goes_on
+    };
+    for name in names {
+        sys::each_line(name, &mut out, |out, line| {
+            goes_on = if !waits {
+                edit(out, line, false)
+            } else {
+                waiting.replace(line.into()).is_none_or(|line| edit(out, &line, false))
+            };
+            goes_on
+        });
+        if !goes_on {
+            return;
+        }
+    }
+    if let Some(line) = waiting {
+        edit(&mut out, &line, true);
+    }
+}
+
+/// Runs the commands for one line; returns whether to go on with the next.
+fn run(
+    commands: &mut [Command],
+    line: &[u8],
+    number: usize,
+    is_last: bool,
+    is_silent: bool,
+    out: &mut Vec<u8>,
+) -> bool {
     let mut put = |line: &[u8]| {
         out.extend_from_slice(line);
         out.push(b'\n');
     };
-    for (i, &line) in lines.iter().enumerate() {
-        let mut line = Vec::from(line);
-        let mut after = Vec::new();
-        let (mut is_deleted, mut is_last) = (false, false);
-        for command in commands.iter_mut() {
-            if command.applies(&line, i + 1, i + 1 == lines.len()) == command.is_inverted {
-                continue;
-            }
-            let ends_range = command.is_inverted || !command.is_inside;
-            match &mut command.action {
-                Action::Replace { regex, new, number, all, print } => {
-                    if let Some(changed) = replace(&line, regex, new, *number, *all) {
-                        line = changed;
-                        if *print {
-                            put(&line);
-                        }
+    let mut line = Vec::from(line);
+    let mut after = Vec::new();
+    let (mut is_deleted, mut is_quitting) = (false, false);
+    for command in commands.iter_mut() {
+        if command.applies(&line, number, is_last) == command.is_inverted {
+            continue;
+        }
+        let ends_range = command.is_inverted || !command.is_inside;
+        match &mut command.action {
+            Action::Replace { regex, new, number, all, print } => {
+                if let Some(changed) = replace(&line, regex, new, *number, *all) {
+                    line = changed;
+                    if *print {
+                        put(&line);
                     }
                 }
-                Action::Delete => is_deleted = true,
-                Action::Print => put(&line),
-                Action::Quit => is_last = true,
-                Action::Number => put(sys::alloc::format!("{}", i + 1).as_bytes()),
-                Action::Before(text) => put(text.as_bytes()),
-                Action::After(text) => after.push(text.clone()),
-                Action::Instead(text) => {
-                    if ends_range {
-                        put(text.as_bytes());
-                    }
-                    is_deleted = true;
+            }
+            Action::Delete => is_deleted = true,
+            Action::Print => put(&line),
+            Action::Quit => is_quitting = true,
+            Action::Number => put(sys::alloc::format!("{number}").as_bytes()),
+            Action::Before(text) => put(text.as_bytes()),
+            Action::After(text) => after.push(text.clone()),
+            Action::Instead(text) => {
+                if ends_range {
+                    put(text.as_bytes());
                 }
-            }
-            if is_deleted || is_last {
-                break;
+                is_deleted = true;
             }
         }
-        if !is_deleted && !is_silent {
-            put(&line);
-        }
-        after.iter().for_each(|text| put(text.as_bytes()));
-        if is_last {
-            // The rest is dropped, also with -i, as in other seds.
+        if is_deleted || is_quitting {
             break;
         }
     }
-    out
+    if !is_deleted && !is_silent {
+        put(&line);
+    }
+    after.iter().for_each(|text| put(text.as_bytes()));
+    !is_quitting
 }
 
 impl Command {

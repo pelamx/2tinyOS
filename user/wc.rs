@@ -4,7 +4,7 @@
 
 mod sys;
 
-use sys::Options;
+use sys::{Options, Out};
 
 fn main(args: &str) {
     let options = Options::new(args, "<lwmc", 1, "wc [-l satır] [-w kelime] [-m karakter] [-c bayt] <ad>...");
@@ -28,11 +28,23 @@ fn main(args: &str) {
         }
         println!();
     };
-    for (name, data) in options.files() {
-        let lines = data.iter().filter(|&&byte| byte == b'\n').count();
-        let words = data.split(u8::is_ascii_whitespace).filter(|word| !word.is_empty()).count();
-        let characters = data.iter().filter(|&&byte| byte & 0xc0 != 0x80).count();
-        let numbers = [lines, words, characters, data.len()];
+    for name in &options.names {
+        let mut numbers = [0; 4];
+        let mut in_word = false;
+        let is_read = sys::each_part(name, &mut Out::default(), |_, data| {
+            for byte in data {
+                let is_space = byte.is_ascii_whitespace();
+                numbers[0] += (*byte == b'\n') as usize;
+                numbers[1] += (!is_space && !in_word) as usize;
+                numbers[2] += (byte & 0xc0 != 0x80) as usize;
+                in_word = !is_space;
+            }
+            numbers[3] += data.len();
+            true
+        });
+        if !is_read {
+            continue;
+        }
         show(numbers, name);
         total.iter_mut().zip(numbers).for_each(|(total, number)| *total += number);
     }
