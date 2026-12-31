@@ -552,6 +552,35 @@ ls|grep out3
 rm out out2 out3 out4
 END
 )"
+# Bytes in hexadecimal and back, and what a program file is made of.
+same "$(cat <<'END'
+xxd t1
+xxd -s 3 -l 20 t1
+xxd -s 0x10 -l 0x8 -u t2
+xxd -c 8 -g 1 t2
+xxd -c 5 -g 4 -l 23 t1
+xxd -g 0 -l 20 t1
+xxd -p t1
+xxd short | xxd -r
+xxd -g 1 t1 | xxd -r | cmp - t1
+xxd -p t1 | xxd -r -p | cmp - t1
+xxd -l 5 t1 | sed "s/: [0-9a-f]*/: 4142/" | xxd -r | xxd
+echo "00000004: 4142" | xxd -r | xxd
+END
+)"
+boot 'xxd /bin/hello | xxd -r | cmp - /bin/hello && echo geri aynı\recho "00000000: 41zz" | xxd -r\recho "ffffffffffffffff: 41" | xxd -r\rxxd -c 0 t1\rreadelf /bin/hello\rhead -c 100 /bin/hello > kesik\rreadelf kesik\rreadelf t1; echo durum $?\rrm kesik\r' 'shutdown\r'
+expect 'geri aynı'
+[ "$(printf '%s\n' "$out" | grep -cx -- '-: satır 1 hatalı')" -eq 2 ] || fail 'xxd -r'
+expect 'kullanım: xxd .*'
+expect 'tür        program \(EXEC\)'
+expect 'işlemci    RISC-V, 64 bit'
+expect 'başlangıç  0x20000[0-9a-f]+'
+expect 'LOAD +0x[0-9a-f]+ +0x2000010000 .* r-x'
+expect '\.text +0x2000010000 .*'
+expect 'kesik: dosya bozuk ya da eksik'
+expect 't1: ELF dosyası değil'
+expect 'durum 1'
+
 # Lines that arrive in several parts.
 same "$(cat <<'END'
 seq 9000 | grep -n -C 1 "^4.00$"
