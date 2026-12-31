@@ -8,7 +8,7 @@ mod regex;
 
 use core::fmt::Write;
 use regex::{Kind, Regex, group};
-use sys::alloc::vec::Vec;
+use sys::alloc::{collections::VecDeque, vec::Vec};
 use sys::{Options, Out};
 
 const USAGE: &str = "grep [seçenekler] <desen> <ad>...
@@ -54,18 +54,23 @@ fn main(args: &str) {
     let mut out = Out::default();
     let mut was_shown = false;
     let mut has_match = false;
-    for (name, data) in options.files() {
-        let lines: Vec<&[u8]> = sys::lines(data).collect();
-        let is_binary = data.contains(&0);
-        let is_quiet = options.has('c') || options.has('l') || options.has('L') || options.has('q');
+    // Without -c, one match is all these need.
+    let is_short = options.has('l') || options.has('L') || options.has('q');
+    let is_quiet = options.has('c') || is_short;
+    for name in &options.names {
+        let mut is_binary = false;
         let mut count = 0;
+        let mut i: usize = 0;
+        // The last lines, in case one of the next matches.
+        let mut held: VecDeque<Vec<u8>> = VecDeque::new();
         // The first line that was not printed yet, and how many lines after a match are still due.
         let (mut next, mut due) = (0, 0);
-        for (i, line) in lines.iter().enumerate() {
+        let is_read = sys::each_line(name, &mut out, |out, line| {
             let is_match = count < most && regex.find(line, 0).is_some() != options.has('v');
             count += is_match as usize;
+            is_binary |= line.contains(&0);
             if is_quiet || is_binary {
-                continue;
+                return count < most && !(is_short && count > 0);
             }
             let start = i.saturating_sub(before).max(next);
             let is_gap = was_shown && (start > next || next == 0);
@@ -96,16 +101,31 @@ fn main(args: &str) {
                     }
                 }
             } else if is_match {
-                (start..i).for_each(|i| show(i, '-', lines[i]));
+                let first = i - held.len();
+                (start..i).for_each(|i| show(i, '-', &held[i - first]));
                 show(i, ':', line);
                 (next, due, was_shown) = (i + 1, after, true);
             } else if due > 0 {
                 show(i, '-', line);
                 (next, due) = (i + 1, due - 1);
             }
+            if before > 0 {
+                if held.len() == before {
+                    held.pop_front();
+                }
+                held.push_back(line.into());
+            }
+            i += 1;
+            count < most || due > 0
+        });
+        if !is_read {
+            continue;
         }
         has_match |= count > 0;
         if options.has('q') {
+            if has_match {
+                break;
+            }
             continue;
         }
         if options.has('l') || options.has('L') {

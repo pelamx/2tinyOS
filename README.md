@@ -189,8 +189,8 @@ dosyasına dokunmaz.
   Bir klasörün tarihi, içi değişince değişmez.
 - Çekirdeğin kendisi tek kilit kullanır: programlar aynı anda çalışır, ama sistem çağrıları sırayla yapılır.
 - Kabuğun kendi yaptığı bir bölüm (örneğin bir döngü) bir borunun solundaysa, sağındaki ancak o bitince başlar.
-- `head` dışındaki araçlar borudan gelen her şeyi okuyup sonra çalışır, bu yüzden veri belleğe sığmalıdır.
-  Düzenli ifadelerde
+- `cat`, `grep`, `sed`, `tr`, `cut`, `wc` ve `head` borudan geleni geldikçe işler. Öbür araçlar (ve `cat -n`) her şeyi okuyup
+  sonra çalışır; onlarda veri belleğe sığmalıdır. Dosyalar hep bütün olarak okunur. Düzenli ifadelerde
   `\1` gibi geri başvuru desende kullanılamaz, `sed`in yeni yazısında kullanılabilir.
 - Kullanıcı grupları yok; `chmod 640` içindeki ortadaki sayı bir işe yaramaz. Disk şifreli değildir: `disk.img` dosyasını
   açabilen herkes içini okuyabilir. Ağ paketlerini ve kapatmayı her kullanıcı kullanabilir.

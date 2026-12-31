@@ -552,6 +552,33 @@ ls|grep out3
 rm out out2 out3 out4
 END
 )"
+# Lines that arrive in several parts.
+same "$(cat <<'END'
+seq 9000 | grep -n -C 1 "^4.00$"
+seq 9000 | grep -B 3 -A 1 "999$" | tail -n 5
+seq 9000 | tr "\n" " " | grep -o " 899[0-9] " | tail -n 1
+seq 9000 | tr "\n" " " | wc -w | tr -d " "
+seq 9000 | tr -d "\n" | wc -c | tr -d " "
+seq 9000 | sed -n '$p'
+seq 9000 | sed '$d' | tail -n 1
+seq 9000 | sed -n "/^8998/,\$p"
+seq 9000 | sed 's/$/ x/' | cut -d " " -f 2 | sort -u
+seq 9000 | cat | cut -c 2- | sort | tail -n 1
+printf 'a\nb' | cat | grep -c ""
+printf 'a\nb' | wc -lwc | tr -s " " | sed "s/^ //"
+grep -c foo t1 yok t2 2>/dev/null
+END
+)"
+# What never ends, a result before the end, and more than fits in the memory of 8 MB.
+boot 'yes | grep -m 2 y\ryes | grep -q y; echo bulundu $?\ryes abc | tr a x | cat | cut -c 1-2 | sed 2q\ryes çğ | head -n 20000 | tr ç c | grep -c "^cğ$"\rsh -c "echo kilk; sleep 60" | cat | tr k K | cut -c 1- | sed s/i/I/ | grep K\r' \
+    '' '\003' 'seq 1500000 | cat | tr 0 o | wc\r' '' 'shutdown\r'
+[ "$(printf '%s\n' "$out" | grep -cx y)" -eq 2 ] || fail 'grep -m'
+expect 'bulundu 0'
+[ "$(printf '%s\n' "$out" | grep -cx xb)" -eq 2 ] || fail 'sed q'
+expect '20000'
+expect 'KIlK'
+expect '1500000 satır, 1500000 kelime, 10888896 bayt'
+
 # Scripts must do the same as in this computer's shell.
 cat >target/files/s1 <<'END'
 mkdir betikler
