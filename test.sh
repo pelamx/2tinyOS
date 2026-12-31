@@ -1077,7 +1077,7 @@ printf '%s\n' "$out" | grep -E '^[0-9]+$' | cmp - target/page.txt || fail 'page'
 
 # Several programs use the network at the same time.
 page='web 10.0.2.2:18099/page.txt &\r'
-boot "$page$page$page$page" '' 'shutdown\r'
+boot "$page$page$page$page" 'while ps | grep -q web; do sleep 0.2; done; shutdown\r'
 [ "$(printf '%s\n' "$out" | grep -c 'HTTP/1.0 200 OK')" -eq 4 ] || fail 'parallel downloads'
 # Their packets mix on the screen, so only the total can be checked.
 [ "$(printf '%s\n' "$out" | wc -c)" -ge $((4 * $(wc -c <target/page.txt))) ] || fail 'parallel pages'
