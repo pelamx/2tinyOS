@@ -1,6 +1,6 @@
 # 2tinyOS
 
-Rust ile sıfırdan yazılmış, çok küçük bir RISC-V işletim sistemi. Açılış dosyası **12.966 bayt**
+Rust ile sıfırdan yazılmış, çok küçük bir RISC-V işletim sistemi. Açılış dosyası **13.014 bayt**
 (Rust 1.101 ile) ve dış kütüphane kullanmıyor. QEMU'da çalışır; gerçek donanımda denenmedi.
 
 Bu boyutun içinde şunlar var:
@@ -47,6 +47,7 @@ Kabuğun kendi komutları:
 | `write <ad> <yazı>` | Dosyaya yazar; yazıda `\|` ve `>` de olabilir |
 | `a \| b` | `a` programının çıktısını `b` programına verir: `cat not.txt \| grep elma \| wc -l` |
 | `a > ad`, `a >> ad`, `a < ad` | Çıktıyı dosyaya yazar, dosyanın sonuna ekler, girdiyi dosyadan alır |
+| `a 2> ad`, `a 2>> ad`, `a 2>&1`, `a >&2` | Hata yazılarını dosyaya yazar, dosyaya ekler, çıktıyla birleştirir; çıktıyı hata yazısı yapar |
 | `<program> [parametre] [&]` | Programı çalıştırır (önce `/bin` klasörüne, sonra bulunduğun klasöre bakar); `&` arka planda başlatır |
 | `a && b`, `a \|\| b`, `a; b` | `b` yalnızca `a` başarılıysa, başarısızsa, her durumda çalışır |
 | `*.txt`, `?`, `[a-c]` | Adı uyan bütün dosyalar: `rm *.txt` |
@@ -69,7 +70,7 @@ echo "$toplam satır"
 
 Dili öbür Unix kabuklarınınkidir: değişkenler (`$ad`, `${ad:-yoksa}`, `$1`, `$#`, `"$@"`, `$?`), `$(komut)`, `$((hesap))`,
 `if`, `while`, `until`, `for`, `case`, fonksiyonlar, `test`, `read`, `set`, `shift`, `break`, `continue`, `return`, `exit`, `. dosya`.
-Olmayanlar: `( )` alt kabuğu, `<<`, `2>` (hata yazıları hep ekrana gider), `set -e`, `ad=değer komut`.
+Olmayanlar: `( )` alt kabuğu, `<<`, `set -e`, `ad=değer komut`.
 
 ### Kullanıcılar
 

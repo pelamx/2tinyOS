@@ -1,6 +1,6 @@
 //! Takes the text of commands apart. Words keep their quotes and variables; the shell expands them later.
 
-use crate::sys::alloc::{format, rc::Rc, string::String, vec::Vec};
+use crate::sys::alloc::{rc::Rc, string::String, vec::Vec};
 
 pub enum Mistake {
     /// More text can still make it right.
@@ -37,7 +37,7 @@ pub struct Command {
 }
 
 pub struct Redirect {
-    /// <, > or >>
+    /// <, >, >>, 2> or 2>>; also >&2 and 2>&1, which have no name
     pub sign: &'static str,
     pub name: String,
 }
@@ -93,18 +93,33 @@ fn split(text: &[char]) -> Result<Vec<Token>> {
         } else if c == '#' {
             i += text[i..].iter().take_while(|c| **c != '\n').count();
         } else if let Some(sign) = SIGNS.into_iter().find(|sign| starts_with(&text[i..], sign)) {
-            let end = i + sign.len();
-            // Messages always go to the screen, so 2> and >& have no meaning here.
-            let is_number = tokens.last().is_some_and(|last| {
-                last.end == i && matches!(&last.what, What::Word(word) if word.bytes().all(|byte| byte.is_ascii_digit()))
-            });
-            if sign.starts_with('>') && is_number {
-                return Err(Mistake::At("2>".into()));
+            let mut end = i + sign.len();
+            if sign == "<<" {
+                return Err(Mistake::At(sign.into()));
             }
-            if sign == "<<" || sign.starts_with('>') && text.get(end) == Some(&'&') {
-                return Err(Mistake::At(format!("{sign}{}", if sign == "<<" { "" } else { "&" })));
+            let (mut sign, mut start) = (sign, i);
+            if sign.starts_with('>') {
+                // A number right before it says what to redirect: 1 is the output and 2 are messages.
+                let number = tokens.pop_if(|last| {
+                    last.end == i && matches!(&last.what, What::Word(word) if word.bytes().all(|byte| byte.is_ascii_digit()))
+                });
+                start = number.map_or(i, |token| token.start);
+                // The same place as the other one.
+                if text.get(end) == Some(&'&') {
+                    end = word_end(text, end + 1).ok_or(Mistake::Unfinished)?;
+                }
+                let whole: String = text[start..end].iter().collect();
+                sign = match whole.as_str() {
+                    ">" | "1>" => ">",
+                    ">>" | "1>>" => ">>",
+                    "2>" => "2>",
+                    "2>>" => "2>>",
+                    ">&2" | "1>&2" => ">&2",
+                    "2>&1" => "2>&1",
+                    _ => return Err(Mistake::At(whole)),
+                };
             }
-            tokens.push(Token { what: What::Sign(sign), start: i, end });
+            tokens.push(Token { what: What::Sign(sign), start, end });
             i = end;
         } else {
             let end = word_end(text, i).ok_or(Mistake::Unfinished)?;
@@ -318,9 +333,13 @@ impl Parser {
 
     /// Returns whether there was one.
     fn redirect(&mut self, redirects: &mut Vec<Redirect>) -> Result<bool> {
-        let Some(sign) = ["<", ">", ">>"].into_iter().find(|sign| self.is(sign)) else { return Ok(false) };
+        let Some(sign) = ["<", ">", ">>", "2>", "2>>", ">&2", "2>&1"].into_iter().find(|sign| self.is(sign)) else { return Ok(false) };
         // A word like "<" in quotes keeps its quotes, so this is the sign.
         self.at += 1;
+        if sign.contains('&') {
+            redirects.push(Redirect { sign, name: String::new() });
+            return Ok(true);
+        }
         // A line that ends here is wrong, not unfinished.
         if *self.what() == What::End {
             return Err(Mistake::At(sign.into()));

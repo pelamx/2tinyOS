@@ -99,12 +99,24 @@ pub fn write_to(pipe: usize, mut bytes: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-/// Prints a message on the screen, even if the output goes into a pipe.
+/// Prints a message: on the screen even if the output goes into a pipe, unless messages have their own.
 pub fn write_message(bytes: &[u8]) -> Result<(), Error> {
     if STATUS.load(Relaxed) == 0 {
         set_status(1);
     }
-    write_screen(bytes)
+    write_to(messages(), bytes)
+}
+
+/// Where messages go; at the start the end of a pipe that came with the program, or else the screen.
+static MESSAGES: AtomicUsize = AtomicUsize::new(3);
+
+pub fn messages() -> usize {
+    MESSAGES.load(Relaxed)
+}
+
+/// Sends the messages of this program, and of those it starts from now on, to an end of a pipe.
+pub fn set_messages(pipe: usize) {
+    MESSAGES.store(pipe, Relaxed);
 }
 
 /// Prints on the screen even if there is a pipe.
@@ -154,7 +166,7 @@ pub fn save(pipe: usize, name: &str) -> Result<(), Error> {
 /// the program's number.
 pub fn spawn(words: &[String], input: usize, output: usize, job: usize) -> Result<usize, Error> {
     let line = words.join("\0");
-    syscall(SPAWN, [line.as_ptr().addr(), line.len(), output << 8 | input, job])
+    syscall(SPAWN, [line.as_ptr().addr(), line.len(), messages() << 16 | output << 8 | input, job])
 }
 
 /// The exit status of a program after Ctrl-C. From 128 on, it did not end by itself.

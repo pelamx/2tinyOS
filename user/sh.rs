@@ -245,6 +245,7 @@ impl Shell {
             let mut own = Io { input, output };
             // Ends of pipes to close when the command has them.
             let mut open = Vec::new();
+            let messages = sys::messages();
             if i > 0 {
                 open.push(input);
             }
@@ -266,6 +267,7 @@ impl Shell {
             } else {
                 self.status = 1;
             }
+            sys::set_messages(messages);
             open.into_iter().for_each(sys::close);
             input = next.map_or(INPUT, |(reader, _)| reader);
             if i == last && is_running {
@@ -288,9 +290,9 @@ impl Shell {
             self.status = INTERRUPTED;
             self.jump = Some(Jump::Stop);
         }
-        for (reader, name) in files {
-            // Half a result must not replace a good file.
-            if statuses.iter().all(|&status| status < 128)
+        for (reader, name, is_messages) in files {
+            // Half a result must not replace a good file, but messages matter most when something went wrong.
+            if (is_messages || statuses.iter().all(|&status| status < 128))
                 && !name.is_empty()
                 && let Err(error) = sys::save(reader, &name)
             {
@@ -313,23 +315,35 @@ impl Shell {
         pipe.ok()
     }
 
-    /// Returns whether everything could be opened; if not, it has said why.
+    /// Returns whether everything could be opened; if not, it has said why. The caller sets back where
+    /// messages go.
     fn redirect(
         &mut self,
         redirects: &[Redirect],
         io: &mut Io,
         open: &mut Vec<usize>,
-        files: &mut Vec<(usize, String)>,
+        files: &mut Vec<(usize, String, bool)>,
     ) -> bool {
         for redirect in redirects {
+            match redirect.sign {
+                "2>&1" => {
+                    sys::set_messages(io.output);
+                    continue;
+                }
+                ">&2" => {
+                    io.output = sys::messages();
+                    continue;
+                }
+                _ => {}
+            }
             let Some(names) = self.expand(&redirect.name) else { return false };
             let [name] = names.as_slice() else {
                 eprintln!("{}: tek bir dosya adı olmalı", redirect.name);
                 return false;
             };
             let Some((reader, writer)) = self.pipe(0) else { return false };
-            let result = if redirect.sign == ">" || name == "/dev/null" { Ok(()) } else { sys::fill(writer, name) };
-            let is_new = redirect.sign == ">>" && result == Err(Error::NotFound);
+            let result = if matches!(redirect.sign, ">" | "2>") || name == "/dev/null" { Ok(()) } else { sys::fill(writer, name) };
+            let is_new = redirect.sign.ends_with(">>") && result == Err(Error::NotFound);
             if let Err(error) = result
                 && !is_new
             {
@@ -344,14 +358,20 @@ impl Shell {
                 io.input = reader;
             } else {
                 open.push(writer);
-                io.output = writer;
-                if name == "/dev/null" {
+                let is_messages = redirect.sign.starts_with('2');
+                if is_messages {
+                    sys::set_messages(writer);
+                } else {
+                    io.output = writer;
+                }
+                let file = if name == "/dev/null" {
                     // The writer must not notice, so the other end stays until the command has ended.
                     // shortcut: the text waits in memory until then; needs a real /dev/null for endless output
-                    files.push((reader, String::new()));
+                    String::new()
                 } else {
-                    files.push((reader, name.clone()));
-                }
+                    name.clone()
+                };
+                files.push((reader, file, is_messages));
             }
         }
         true

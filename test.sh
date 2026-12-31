@@ -636,6 +636,28 @@ test 3 -ge 4; echo $?
 echo a > /dev/null; echo b | cat > k/o; cat < k/o > k/p; cat k/p; rm k/o k/p
 false; echo $?
 END
+cat >target/files/s5 <<'END'
+mkdir betikler
+cd betikler
+f() { echo out $1; echo err $1 >&2; return 3; }
+f 1 2> e; echo $?; cat e
+f 2 2>> e 1> o; cat o e
+f 3 > all 2>&1; cat all
+f 4 2>&1 | sort
+x=$(f 5 2>&1 >/dev/null); echo "[$x]"
+{ f 6 2>/dev/null; f 7; } 2> e; cat e
+{ echo a >&2; sh -c 'echo b >&2; echo c'; } 2> e > o; cat e o
+for i in 1 2; do echo $i 1>&2; done 2> e; cat e
+if true; then f 8; fi 2>/dev/null
+echo 2 >o; cat o; echo 2>o; cat o; echo a2>o; cat o
+cat yok 2>/dev/null || echo 'no file'
+cd yok 2>/dev/null || echo 'no folder'
+yokboyle 2>/dev/null; echo $?
+echo yok | xargs cat 2> e; [ -s e ] && echo message
+cat yok 2>&1 >/dev/null | grep -c yok
+cd ..
+rm -r betikler
+END
 target/mkdisk "$DISK" target/files/s? || exit 1
 same "$(cat <<'END'
 sh s1
@@ -648,8 +670,17 @@ cat s4 | wc -l | tr -d " "
 seq 3 | xargs echo a
 for i in a b; do echo $i; done > o && cat o; rm o
 rm -r betikler
+sh s5
 END
 )"
+
+# The messages themselves, and what does not go with them.
+boot 'cat yok 2> e\rcat e\rhack 2> e; echo sonra $?\rwc -l e\recho x 3> e\rcat yok 2>\rcat yok\rrm e\rshutdown\r'
+[ "$(printf '%s\n' "$out" | grep -cx 'yok: dosya bulunamadı')" -eq 2 ] || fail '2>'
+expect '.*hack durdu: .*'
+expect '0 e'
+expect '3> yanlış yerde'
+expect '2> yanlış yerde'
 
 # What only a person at the keyboard sees: Tab, lines that go on, Ctrl-C, and scripts as commands.
 # The network card and the shell keep what they need the first time, so arp and Tab come first.
