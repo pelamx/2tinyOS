@@ -12,7 +12,7 @@ use crate::sys::{self, fs::Error};
 pub const USERS: &str = "/etc/users";
 const PASSWORDS: &str = "/etc/passwords";
 /// How long it takes to check a password. Files keep their own number, so this can grow.
-const ROUNDS: usize = 20_000;
+const ROUNDS: usize = 600_000;
 
 pub struct Account {
     pub name: String,
@@ -57,7 +57,7 @@ pub fn has_password(name: &str) -> bool {
     read(PASSWORDS).lines().any(|line| line.split(':').next() == Some(name))
 }
 
-/// Whether this is the user's password.
+/// Whether this is the user's password. One that was stored with fewer rounds is stored again.
 pub fn check(name: &str, password: &str) -> bool {
     let text = read(PASSWORDS);
     // For an unknown user it does the same work, so the time does not tell which names exist.
@@ -65,22 +65,30 @@ pub fn check(name: &str, password: &str) -> bool {
     let mut fields = line.split(':').skip(1);
     let mut next = || fields.next().unwrap_or("");
     let (rounds, salt, digest) = (next().parse().unwrap_or(ROUNDS), next(), next());
-    hex(&sha256::stretch(password.as_bytes(), salt.as_bytes(), rounds)) == digest
+    let is_right = hex(&sha256::stretch(password.as_bytes(), salt.as_bytes(), rounds)) == digest;
+    if is_right && rounds < ROUNDS {
+        // Without it the old one still works.
+        let _ = set_password(name, Some(password));
+    }
+    is_right
 }
 
 /// Stores a new password, or with None removes the old one.
 // shortcut: two changes at the same moment can lose one of them; needs a lock when many people log in
 pub fn set_password(name: &str, password: Option<&str>) -> Result<(), Error> {
-    let old = read(PASSWORDS);
-    let mut text: String =
-        old.lines().filter(|line| line.split(':').next() != Some(name)).map(|line| format!("{line}\n")).collect();
+    let mut new = String::new();
     if let Some(password) = password {
         let mut salt = [0; 16];
         sys::random(&mut salt)?;
         let salt = hex(&salt);
         let digest = hex(&sha256::stretch(password.as_bytes(), salt.as_bytes(), ROUNDS));
-        text += &format!("{name}:{ROUNDS}:{salt}:{digest}\n");
+        new = format!("{name}:{ROUNDS}:{salt}:{digest}\n");
     }
+    // Only now, because the digest takes long and others may change the file meanwhile.
+    let old = read(PASSWORDS);
+    let mut text: String =
+        old.lines().filter(|line| line.split(':').next() != Some(name)).map(|line| format!("{line}\n")).collect();
+    text += &new;
     if !sys::exists(PASSWORDS) {
         // It must be closed to others before anything is in it.
         sys::write_file(PASSWORDS, &[])?;

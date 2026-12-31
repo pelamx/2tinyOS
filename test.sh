@@ -874,8 +874,10 @@ printf '%s\n' "$raw" | grep -qE '^drwx------.ali.0.*ali/$' || fail 'home'
 printf '%s\n' "$raw" | grep -qE '^-rwsr-xr-x.root.*su$' || fail 'su has no rights'
 printf '%s\n' "$raw" | grep -qE '^-rw-r-----.ali.2.*a$' || fail 'chmod'
 printf '%s\n' "$raw" | grep -qE 'kok1|ali1' && fail 'a password on the screen'
+# How a password looked when it was stored with fewer rounds; at the end, ali gets it.
+old=$(python3 -c 'import hashlib; print(hashlib.pbkdf2_hmac("sha256", b"yeni", b"tuz", 20000).hex())')
 boot 'ali\rali1\r' 'su -c whoami\ryanlis\r' 'su -c "whoami; cat /sir"\rkok1\r' 'su\rkok1\r' '\003echo $?hala\rloop &\rchown ali sir\rcd /\rchown ali sir\rexit\r' \
-    'cat /sir\rkill $(ps | grep loop | cut -d " " -f 1)\rpasswd\rali1\ryeni\ryeni\r' 'su ali -c "echo $((40+2))"\ryeni\r' 'su\rkok1\rls /home\rshutdown\r'
+    'cat /sir\rkill $(ps | grep loop | cut -d " " -f 1)\rpasswd\rali1\ryeni\ryeni\r' 'su ali -c "echo $((40+2))"\ryeni\r' 'su\rkok1\r' "$(printf 'sed -i "s/^ali:.*/ali:20000:tuz:%s/" /etc/passwords\\rls /home\\rshutdown\\r' "$old")"
 expect 'parola yanlış'
 expect 'root'
 [ "$(printf '%s\n' "$out" | grep -cx sir)" -eq 2 ] || fail 'su'
@@ -884,7 +886,7 @@ expect '[0-9]+: durdurulamaz'
 expect 'parola değişti'
 expect '42'
 # Whoever ends their own login is out, and nothing they started gets the next password.
-boot 'ali\ryeni\r' 'login\rali\ryeni\r' 'loop &\rsh\r' 'kill 1\r' 'root\rkok1\r' 'whoami\rps | grep -c " sh"\rcp -v /etc/passwords /kopya\rls -l /kopya\recho once$(ps | grep -c loop)\rdeluser -r ali\recho sonra$(ps | grep -c loop)\rls /home | wc -l\rshutdown\r'
+boot 'ali\ryeni\r' 'login\rali\ryeni\r' 'loop &\rsh\r' 'kill 1\r' 'root\rkok1\r' 'whoami\rps | grep -c " sh"\rcut -d : -f 1,2 /etc/passwords\rcp -v /etc/passwords /kopya\rls -l /kopya\recho once$(ps | grep -c loop)\rdeluser -r ali\recho sonra$(ps | grep -c loop)\rls /home | wc -l\rshutdown\r'
 # Without root's rights it cannot read the passwords. That must end it, and not look like an empty file:
 # passwd uses the same function and would save the file without the other users.
 expect '/etc/passwords: izin yok'
@@ -892,6 +894,8 @@ expect 'Merhaba root! .*'
 expect 'root'
 expect '1'
 expect '0'
+expect 'root:600000'
+expect 'ali:600000'
 # The programs of a removed user end, and the copy of a secret is one too.
 expect 'once1'
 expect 'sonra0'
