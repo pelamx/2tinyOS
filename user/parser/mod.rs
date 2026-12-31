@@ -1,6 +1,6 @@
 //! Takes the text of commands apart. Words keep their quotes and variables; the shell expands them later.
 
-use crate::sys::alloc::{rc::Rc, string::String, vec::Vec};
+use crate::sys::alloc::{format, rc::Rc, string::String, vec::Vec};
 
 pub enum Mistake {
     /// More text can still make it right.
@@ -37,7 +37,7 @@ pub struct Command {
 }
 
 pub struct Redirect {
-    /// <, >, >>, 2> or 2>>; also >&2 and 2>&1, which have no name
+    /// <, >, >>, 2> or 2>>; also >&2 and 2>&1, which have no name, and <<, whose name is the text itself
     pub sign: &'static str,
     pub name: String,
 }
@@ -77,6 +77,8 @@ struct Token {
     what: What,
     start: usize,
     end: usize,
+    /// Where the lines after << are.
+    lines: Option<(usize, usize)>,
 }
 
 /// Longer ones first.
@@ -84,6 +86,8 @@ const SIGNS: [&str; 13] = ["&&", "||", ";;", ">>", "<<", "|", "&", ";", "(", ")"
 
 fn split(text: &[char]) -> Result<Vec<Token>> {
     let mut tokens: Vec<Token> = Vec::new();
+    // Tokens whose text starts in the next line, with the line that ends it and whether tabs go away.
+    let mut waiting: Vec<(usize, String, bool)> = Vec::new();
     let mut i = 0;
     while let Some(&c) = text.get(i) {
         if matches!(c, ' ' | '\t' | '\r') {
@@ -95,7 +99,18 @@ fn split(text: &[char]) -> Result<Vec<Token>> {
         } else if let Some(sign) = SIGNS.into_iter().find(|sign| starts_with(&text[i..], sign)) {
             let mut end = i + sign.len();
             if sign == "<<" {
-                return Err(Mistake::At(sign.into()));
+                let has_tabs = text.get(end) == Some(&'-');
+                end += has_tabs as usize;
+                end += text[end..].iter().take_while(|c| matches!(c, ' ' | '\t')).count();
+                let stop = word_end(text, end).ok_or(Mistake::Unfinished)?;
+                if stop == end {
+                    return Err(Mistake::At(sign.into()));
+                }
+                tokens.push(Token { what: What::Sign(sign), start: i, end, lines: None });
+                waiting.push((tokens.len(), text[end..stop].iter().collect(), has_tabs));
+                tokens.push(Token { what: What::Word(String::new()), start: end, end: stop, lines: None });
+                i = stop;
+                continue;
             }
             let (mut sign, mut start) = (sign, i);
             if sign.starts_with('>') {
@@ -119,16 +134,74 @@ fn split(text: &[char]) -> Result<Vec<Token>> {
                     _ => return Err(Mistake::At(whole)),
                 };
             }
-            tokens.push(Token { what: What::Sign(sign), start, end });
+            tokens.push(Token { what: What::Sign(sign), start, end, lines: None });
             i = end;
+            if sign == "\n" {
+                for (at, mark, has_tabs) in waiting.drain(..) {
+                    let start = i;
+                    let lines = lines_until(text, &mut i, &mark, has_tabs)?;
+                    tokens[at].what = What::Word(lines);
+                    tokens[at].lines = Some((start, i));
+                }
+            }
         } else {
             let end = word_end(text, i).ok_or(Mistake::Unfinished)?;
-            tokens.push(Token { what: What::Word(text[i..end].iter().collect()), start: i, end });
+            tokens.push(Token { what: What::Word(text[i..end].iter().collect()), start: i, end, lines: None });
             i = end;
         }
     }
-    tokens.push(Token { what: What::End, start: text.len(), end: text.len() });
+    if !waiting.is_empty() {
+        return Err(Mistake::Unfinished);
+    }
+    tokens.push(Token { what: What::End, start: text.len(), end: text.len(), lines: None });
     Ok(tokens)
+}
+
+/// Reads the lines after << up to the mark, and goes past it. The result is one word in quotes, which the
+/// shell expands like any other.
+fn lines_until(text: &[char], i: &mut usize, mark: &str, has_tabs: bool) -> Result<String> {
+    // Any quotes in the mark mean that the text stays as it is.
+    let end: String = mark.chars().filter(|c| !matches!(c, '\'' | '"' | '\\')).collect();
+    let mut lines: Vec<char> = Vec::new();
+    loop {
+        if *i >= text.len() {
+            return Err(Mistake::Unfinished);
+        }
+        let len = text[*i..].iter().take_while(|c| **c != '\n').count();
+        let mut line = &text[*i..*i + len];
+        *i = (*i + len + 1).min(text.len());
+        while has_tabs && let Some(rest) = line.strip_prefix(&['\t']) {
+            line = rest;
+        }
+        if line.iter().copied().eq(end.chars()) {
+            break;
+        }
+        lines.extend(line);
+        lines.push('\n');
+    }
+    if end != mark {
+        return Ok(format!("'{}'", lines.iter().collect::<String>().replace('\'', "'\\''")));
+    }
+    let mut word = String::from('"');
+    let mut at = 0;
+    while let Some(&c) = lines.get(at) {
+        let next = if matches!(c, '$' | '`') { skip(&lines, at).ok_or(Mistake::At("<<".into()))? } else { at + 1 };
+        match c {
+            '"' => word.push_str("\\\""),
+            // Before a quote, it is a character like any other here.
+            '\\' if lines.get(at + 1) == Some(&'"') => word.push_str("\\\\"),
+            '\\' => {
+                word.push(c);
+                word.extend(lines.get(at + 1));
+                at += 2;
+                continue;
+            }
+            _ => word.extend(&lines[at..next]),
+        }
+        at = next;
+    }
+    word.push('"');
+    Ok(word)
 }
 
 fn starts_with(text: &[char], sign: &str) -> bool {
@@ -277,7 +350,15 @@ impl Parser {
             };
             self.skip_lines();
         }
-        let source = self.text[start..self.tokens[self.at - 1].end].iter().collect();
+        let end = self.tokens[self.at - 1].end;
+        let mut source: String = self.text[start..end].iter().collect();
+        // Lines after << may come later than the end of the command.
+        for (from, to) in self.tokens[..self.at].iter().filter_map(|token| token.lines) {
+            if from >= end {
+                source.push('\n');
+                source.extend(&self.text[from..to]);
+            }
+        }
         Ok(Item { pipelines, in_background: false, source })
     }
 
@@ -333,7 +414,7 @@ impl Parser {
 
     /// Returns whether there was one.
     fn redirect(&mut self, redirects: &mut Vec<Redirect>) -> Result<bool> {
-        let Some(sign) = ["<", ">", ">>", "2>", "2>>", ">&2", "2>&1"].into_iter().find(|sign| self.is(sign)) else { return Ok(false) };
+        let Some(sign) = ["<", ">", ">>", "2>", "2>>", ">&2", "2>&1", "<<"].into_iter().find(|sign| self.is(sign)) else { return Ok(false) };
         // A word like "<" in quotes keeps its quotes, so this is the sign.
         self.at += 1;
         if sign.contains('&') {

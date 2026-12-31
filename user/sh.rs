@@ -55,6 +55,12 @@ struct Shell {
     jump: Option<Jump>,
     is_interactive: bool,
     depth: usize,
+    /// After set -e.
+    stops_on_error: bool,
+    /// How many conditions the command is in; there, a failure is an answer and not an error.
+    conditions: usize,
+    /// Whether $(...) ran, whose status then counts for an assignment.
+    has_result: bool,
 }
 
 fn main(args: &str) {
@@ -67,7 +73,14 @@ fn main(args: &str) {
         jump: None,
         is_interactive: false,
         depth: 0,
+        stops_on_error: false,
+        conditions: 0,
+        has_result: false,
     };
+    // A shell that started this one gives it variables this way: X=5 sh SCRIPT.
+    while words.first().is_some_and(|word| is_assignment(word)) {
+        shell.assign(&words.remove(0));
+    }
     let own = sys::users().0;
     if let Some(account) = accounts::all().into_iter().find(|account| account.id == own) {
         shell.variables.extend([("USER".into(), account.name), ("HOME".into(), account.home)]);
@@ -161,7 +174,7 @@ impl Shell {
 
     fn run(&mut self, items: &[Item], io: Io) {
         for item in items {
-            for (when, pipeline) in &item.pipelines {
+            for (i, (when, pipeline)) in item.pipelines.iter().enumerate() {
                 let is_due = match when {
                     When::Always => true,
                     When::Success => self.status == 0,
@@ -172,7 +185,24 @@ impl Shell {
                         self.start_in_background(item, io);
                         break;
                     }
+                    // Before && and || and after ! it is a condition.
+                    let is_condition = i + 1 < item.pipelines.len() || pipeline.is_negated;
+                    self.conditions += is_condition as usize;
                     self.run_pipeline(pipeline, io);
+                    self.conditions -= is_condition as usize;
+                    // The commands inside an if or a loop have been looked at already.
+                    let is_simple = pipeline.commands.len() > 1 || matches!(pipeline.commands[0].kind, Kind::Simple(_));
+                    // At the keyboard, a mistake must not end the session.
+                    if self.stops_on_error
+                        && !self.is_interactive
+                        && self.conditions == 0
+                        && !is_condition
+                        && is_simple
+                        && self.status != 0
+                        && self.jump.is_none()
+                    {
+                        self.jump = Some(Jump::Exit);
+                    }
                 }
                 if self.jump.is_some() {
                     return;
@@ -181,11 +211,21 @@ impl Shell {
         }
     }
 
+    /// Runs the condition of an if or a loop.
+    fn run_condition(&mut self, items: &[Item], io: Io) {
+        self.conditions += 1;
+        self.run(items, io);
+        self.conditions -= 1;
+    }
+
     /// A shell of its own runs the commands; it gets a copy of the variables.
     fn start_in_background(&mut self, item: &Item, io: Io) {
         let mut text = String::new();
         for (name, value) in &self.variables {
             text += &format!("{name}={}\n", quoted(value));
+        }
+        if self.stops_on_error {
+            text += "set -e\n";
         }
         // A single program needs no shell around it.
         let single = match item.pipelines.as_slice() {
@@ -203,7 +243,7 @@ impl Shell {
                 words
             }
         };
-        match self.spawn(&words, io, 0) {
+        match self.spawn(&[], &words, io, 0) {
             Some(id) => {
                 self.status = 0;
                 if self.is_interactive {
@@ -223,9 +263,18 @@ impl Shell {
         let mut uses_last = false;
         let last = pipeline.commands.len() - 1;
         for (i, command) in pipeline.commands.iter().enumerate() {
+            let mut assignments = Vec::new();
+            self.has_result = false;
             let words = match &command.kind {
                 Kind::Simple(words) => match self.expand_all(words) {
-                    Some(words) => words,
+                    Some(mut expanded) => {
+                        // Before a command, they are only for that command.
+                        let count = words.iter().take_while(|word| is_assignment(word)).count();
+                        if expanded.len() > count {
+                            assignments.extend(expanded.drain(..count));
+                        }
+                        expanded
+                    }
                     None => {
                         self.status = 1;
                         break;
@@ -252,7 +301,7 @@ impl Shell {
             open.extend(next.map(|(_, writer)| writer));
             if self.redirect(&command.redirects, &mut own, &mut open, &mut files) {
                 if is_program {
-                    match self.spawn(&words, own, job) {
+                    match self.spawn(&assignments, &words, own, job) {
                         Some(id) => {
                             job = if job == 0 { id } else { job };
                             ids.push(id);
@@ -262,7 +311,18 @@ impl Shell {
                         None => self.status = 127,
                     }
                 } else {
+                    let old: Vec<_> = assignments.iter().filter_map(|word| self.assign(word)).collect();
                     self.run_command(command, words, own);
+                    for (name, value) in old.into_iter().rev() {
+                        match value {
+                            Some(value) => self.variables.insert(name, value),
+                            None => self.variables.remove(&name),
+                        };
+                    }
+                    // As in other shells, a part of a pipe cannot end what is around it.
+                    if last > 0 && self.jump != Some(Jump::Stop) {
+                        self.jump = None;
+                    }
                 }
             } else {
                 self.status = 1;
@@ -334,6 +394,15 @@ impl Shell {
                     io.output = sys::messages();
                     continue;
                 }
+                "<<" => {
+                    let Some(text) = self.expand_text(&redirect.name) else { return false };
+                    let Some((reader, writer)) = self.pipe(0) else { return false };
+                    let _ = sys::write_to(writer, text.as_bytes());
+                    sys::close(writer);
+                    open.push(reader);
+                    io.input = reader;
+                    continue;
+                }
                 _ => {}
             }
             let Some(names) = self.expand(&redirect.name) else { return false };
@@ -381,11 +450,15 @@ impl Shell {
         BUILTINS.contains(&name) || self.functions.contains_key(name)
     }
 
-    /// Starts a program or a script; None after a message.
-    fn spawn(&mut self, words: &[String], io: Io, job: usize) -> Option<usize> {
-        let mut result = sys::spawn(words, io.input, io.output, job);
+    /// Starts a program or a script; None after a message. Only shells have variables to assign to.
+    fn spawn(&mut self, assignments: &[String], words: &[String], io: Io, job: usize) -> Option<usize> {
+        let mut result = if matches!(words[0].as_str(), "sh" | "/bin/sh") {
+            sys::spawn(&[&words[..1], assignments, &words[1..]].concat(), io.input, io.output, job)
+        } else {
+            sys::spawn(words, io.input, io.output, job)
+        };
         if result == Err(Error::NotProgram) && sys::read_vec(&words[0]).is_ok_and(|text| str::from_utf8(&text).is_ok()) {
-            let words = [&["sh".into()], words].concat();
+            let words = [&["sh".into()], assignments, words].concat();
             result = sys::spawn(&words, io.input, io.output, job);
         }
         match result {
@@ -418,7 +491,7 @@ impl Shell {
                         self.run(other, io);
                         break;
                     };
-                    self.run(condition, io);
+                    self.run_condition(condition, io);
                     if self.jump.is_some() {
                         break;
                     }
@@ -431,7 +504,7 @@ impl Shell {
             Kind::While { condition, items, is_until } => {
                 let mut status = 0;
                 loop {
-                    self.run(condition, io);
+                    self.run_condition(condition, io);
                     if self.jump.is_some() || (self.status == 0) == *is_until {
                         break;
                     }
@@ -503,21 +576,17 @@ impl Shell {
 
     /// Runs assignments, functions and the shell's own commands.
     fn run_own(&mut self, words: Vec<String>, io: Io) {
-        let Some(name) = words.first() else {
-            // Only $(...) may have run, and its status stays.
-            return;
-        };
+        // Without a command, only the status of a $(...) stays.
+        if !self.has_result && words.first().is_none_or(|word| is_assignment(word)) {
+            self.status = 0;
+        }
+        let Some(name) = words.first() else { return };
         if is_assignment(name) {
             for word in &words {
-                match word.split_once('=') {
-                    Some((name, value)) if is_assignment(word) => {
-                        self.variables.insert(name.into(), value.into());
-                    }
-                    _ => {
-                        eprintln!("{word}: atamadan sonra komut yazılamaz, ayrı satıra yaz");
-                        self.status = 1;
-                        return;
-                    }
+                if self.assign(word).is_none() {
+                    eprintln!("{word}: atamadan sonra komut yazılamaz, ayrı satıra yaz");
+                    self.status = 1;
+                    return;
                 }
             }
             return;
@@ -578,10 +647,24 @@ impl Shell {
                 print(io, &text)
             }
             "set" => {
-                let args = if first == Some("--") { &args[1..] } else { args };
-                self.args.truncate(1);
-                self.args.extend_from_slice(args);
-                0
+                let mut args = args;
+                while let Some(sign @ ("-e" | "+e")) = args.first().map(String::as_str) {
+                    self.stops_on_error = sign == "-e";
+                    args = &args[1..];
+                }
+                match args.first().map(String::as_str) {
+                    None => 0,
+                    Some(word) if word != "--" && word.starts_with(['-', '+']) => {
+                        eprintln!("set {word}: yalnızca set -e ve set +e var");
+                        2
+                    }
+                    Some(word) => {
+                        let args = args[(word == "--") as usize..].to_vec();
+                        self.args.truncate(1);
+                        self.args.extend(args);
+                        0
+                    }
+                }
             }
             "unset" => {
                 for name in args {
@@ -617,6 +700,12 @@ impl Shell {
                 }
             }
         };
+    }
+
+    /// Returns the variable's name and its old value; None if the word is no assignment.
+    fn assign(&mut self, word: &str) -> Option<(String, Option<String>)> {
+        let (name, value) = word.split_once('=').filter(|(name, _)| parser::is_name(name))?;
+        Some((name.into(), self.variables.insert(name.into(), value.into())))
     }
 
     fn write(&self, name: &str, text: &str) -> usize {
@@ -865,7 +954,7 @@ impl Shell {
         }
         let words = [String::from("expr"), line[5..].into()];
         let value = self.collect(|shell, io| {
-            if let Some(id) = shell.spawn(&words, io, 0) {
+            if let Some(id) = shell.spawn(&[], &words, io, 0) {
                 sys::wait(id);
             }
         })?;
@@ -879,10 +968,12 @@ impl Shell {
         };
         // As in other shells, what happens inside changes nothing outside.
         let (variables, functions, args) = (self.variables.clone(), self.functions.clone(), self.args.clone());
-        let folder = sys::folder();
+        let (folder, stops_on_error) = (sys::folder(), self.stops_on_error);
         self.status = 0;
         let result = self.collect(|shell, io| shell.run(&commands, io));
         (self.variables, self.functions, self.args) = (variables, functions, args);
+        self.stops_on_error = stops_on_error;
+        self.has_result = true;
         let _ = sys::change_folder(&folder);
         if self.jump != Some(Jump::Stop) {
             self.jump = None;

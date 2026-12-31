@@ -70,7 +70,9 @@ echo "$toplam satır"
 
 Dili öbür Unix kabuklarınınkidir: değişkenler (`$ad`, `${ad:-yoksa}`, `$1`, `$#`, `"$@"`, `$?`), `$(komut)`, `$((hesap))`,
 `if`, `while`, `until`, `for`, `case`, fonksiyonlar, `test`, `read`, `set`, `shift`, `break`, `continue`, `return`, `exit`, `. dosya`.
-Olmayanlar: `( )` alt kabuğu, `<<`, `set -e`, `ad=değer komut`.
+`set -e` ilk hatada betiği durdurur, `<<SON` ile `SON` satırı arasındaki yazı komuta girdi olur, `ad=değer komut` değişkeni yalnızca o komuta verir.
+Programların ortam değişkeni yoktur: `ad=değer` yalnızca betiklere, fonksiyonlara ve kabuğun kendi komutlarına ulaşır.
+Olmayanlar: `( )` alt kabuğu, `export`, `set -u`, `<<<`.
 
 ### Kullanıcılar
 

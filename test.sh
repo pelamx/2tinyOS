@@ -658,6 +658,75 @@ cat yok 2>&1 >/dev/null | grep -c yok
 cd ..
 rm -r betikler
 END
+cat >target/files/s6 <<'END'
+sh -c 'set -e; echo a; false; echo b'; echo $?
+sh -c 'set -e; false || echo c; false && echo x; ! true; if false; then :; fi; while false; do :; done; echo d'; echo $?
+sh -c 'set -e; f() { false; echo in; }; f || echo no; f; echo x'; echo $?
+sh -c 'set -e; x=$(false); echo x'; echo $?
+sh -c 'set -e; false && true; x=1; echo e; true && false; echo x'; echo $?
+sh -c 'set -e; set +e; false; echo f'
+sh -c 'set -e; false | true; echo g; true | false; echo x'; echo $?
+sh -c 'set -e; for i in 1 2; do echo $i; [ $i = 2 ]; done; echo x'; echo $?
+sh -c 'set -e; { echo h; false; echo x; } | cat; echo i'
+sh -c 'set -e; yokboyle 2>/dev/null; echo x'; echo $?
+set -e -- p q; echo $2 $#; set +e
+false; x=5; echo $?
+{ echo 1; exit 3; } | cat; echo still
+x=1
+f() { echo "$x $y"; }
+x=2 y=4 f
+x=1 # some shells keep the 2 after a function
+x=2 sh -c 'echo $x'; echo $x
+unset q; q='a  b' sh -c 'echo "$q" $0 $1' m n; echo "[$q]"
+printf 'echo $z $1\n' > s; chmod +x s; z=9 ./s k; rm s
+x=2 echo $x
+x=8 cd .; echo $x
+END
+cat >target/files/s7 <<'END'
+x=5
+cat <<E
+a $x "q" 'r' \$x \\ \" $(echo "in  side") `echo b` $((x+1)) ${x}y
+  two  *  ~  joined \
+line
+
+E
+cat <<'E'
+$x "q" 'r' \\ `no` \
+E
+cat <<-E | tr a-z A-Z
+	tab $x
+		E
+cat <<A; cat << "B B"
+first
+A
+second $x
+B B
+while read l; do echo "[$l]"; done <<E
+one
+two
+E
+f() { cat <<E
+arg $1
+E
+}
+f z
+cat <<E > o 2>&1; cat o; rm o
+to file
+E
+x=$(cat <<E
+in $x
+E
+); echo "$x"
+if true; then cat <<E
+inside
+E
+fi
+cat <<E
+E
+cat <<E || echo x
+last
+E
+END
 target/mkdisk "$DISK" target/files/s? || exit 1
 same "$(cat <<'END'
 sh s1
@@ -671,6 +740,8 @@ seq 3 | xargs echo a
 for i in a b; do echo $i; done > o && cat o; rm o
 rm -r betikler
 sh s5
+sh s6
+sh s7
 END
 )"
 
@@ -681,6 +752,14 @@ expect '.*hack durdu: .*'
 expect '0 e'
 expect '3> yanlış yerde'
 expect '2> yanlış yerde'
+
+# At the keyboard, << asks for more lines, and an error does not end the session after set -e.
+boot 'cat <<E\rbir $((1+1))\rE\rset -e\rfalse\recho burada $?\rset -u\rcat <<E &\rarka $((2+2))\rE\r' 'printf "cat <<E\\nx\\n" > s\rsh s\rrm s\rshutdown\r'
+expect 'bir 2'
+expect 'burada 1'
+expect 'set -u: yalnızca set -e ve set \+e var'
+expect '(.*> )?arka 4'
+expect 's: sonu eksik'
 
 # What only a person at the keyboard sees: Tab, lines that go on, Ctrl-C, and scripts as commands.
 # The network card and the shell keep what they need the first time, so arp and Tab come first.
