@@ -66,6 +66,8 @@ const GROUPS: [(&str, &[Command]); 9] = [
         ("strings", "her tür dosyanın okunabilen kısımlarını yazar"),
         ("hex", "baytları onaltılık gösterir"),
         ("od", "baytları sekizlik ya da başka biçimde gösterir"),
+        ("xxd", "baytları onaltılık gösterir, -r ile geri çevirir"),
+        ("readelf", "bir programın yapısını gösterir: readelf /bin/ls"),
     ]),
     ("Metin", &[
         ("grep", "desene uyan satırları bulur: grep -i elma a.txt"),

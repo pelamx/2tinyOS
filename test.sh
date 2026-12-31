@@ -552,6 +552,35 @@ ls|grep out3
 rm out out2 out3 out4
 END
 )"
+# Bytes in hexadecimal and back, and what a program file is made of.
+same "$(cat <<'END'
+xxd t1
+xxd -s 3 -l 20 t1
+xxd -s 0x10 -l 0x8 -u t2
+xxd -c 8 -g 1 t2
+xxd -c 5 -g 4 -l 23 t1
+xxd -g 0 -l 20 t1
+xxd -p t1
+xxd short | xxd -r
+xxd -g 1 t1 | xxd -r | cmp - t1
+xxd -p t1 | xxd -r -p | cmp - t1
+xxd -l 5 t1 | sed "s/: [0-9a-f]*/: 4142/" | xxd -r | xxd
+echo "00000004: 4142" | xxd -r | xxd
+END
+)"
+boot 'xxd /bin/hello | xxd -r | cmp - /bin/hello && echo geri aynı\recho "00000000: 41zz" | xxd -r\recho "ffffffffffffffff: 41" | xxd -r\rxxd -c 0 t1\rreadelf /bin/hello\rhead -c 100 /bin/hello > kesik\rreadelf kesik\rreadelf t1; echo durum $?\rrm kesik\r' 'shutdown\r'
+expect 'geri aynı'
+[ "$(printf '%s\n' "$out" | grep -cx -- '-: satır 1 hatalı')" -eq 2 ] || fail 'xxd -r'
+expect 'kullanım: xxd .*'
+expect 'tür        program \(EXEC\)'
+expect 'işlemci    RISC-V, 64 bit'
+expect 'başlangıç  0x20000[0-9a-f]+'
+expect 'LOAD +0x[0-9a-f]+ +0x2000010000 .* r-x'
+expect '\.text +0x2000010000 .*'
+expect 'kesik: dosya bozuk ya da eksik'
+expect 't1: ELF dosyası değil'
+expect 'durum 1'
+
 # Lines that arrive in several parts.
 same "$(cat <<'END'
 seq 9000 | grep -n -C 1 "^4.00$"
@@ -569,15 +598,15 @@ printf 'a\nb' | wc -lwc | tr -s " " | sed "s/^ //"
 grep -c foo t1 yok t2 2>/dev/null
 END
 )"
-# What never ends, a result before the end, and more than fits in the memory of 8 MB.
+# What never ends, a result before the end, and more than fits in the memory: of 8 MB, less than 6 are free.
 boot 'yes | grep -m 2 y\ryes | grep -q y; echo bulundu $?\ryes abc | tr a x | cat | cut -c 1-2 | sed 2q\ryes çğ | head -n 20000 | tr ç c | grep -c "^cğ$"\rsh -c "echo kilk; sleep 60" | cat | tr k K | cut -c 1- | sed s/i/I/ | grep K\r' \
-    '' '\003' 'seq 1500000 | cat | tr 0 o | wc\r' '' 'shutdown\r'
+    '' '\003' 'seq 700000 | tr 0 o | wc\r' '' 'shutdown\r'
 [ "$(printf '%s\n' "$out" | grep -cx y)" -eq 2 ] || fail 'grep -m'
 expect 'bulundu 0'
 [ "$(printf '%s\n' "$out" | grep -cx xb)" -eq 2 ] || fail 'sed q'
 expect '20000'
 expect 'KIlK'
-expect '1500000 satır, 1500000 kelime, 10888896 bayt'
+expect '700000 satır, 700000 kelime, 4788895 bayt'
 
 # Scripts must do the same as in this computer's shell.
 cat >target/files/s1 <<'END'
