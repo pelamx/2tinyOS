@@ -2,9 +2,11 @@
 #![no_std]
 #![no_main]
 
+mod elf;
 mod sys;
 
 use core::fmt::Write;
+use elf::number;
 use sys::Options;
 use sys::alloc::string::String;
 
@@ -14,15 +16,8 @@ fn main(args: &str) {
         if options.names.len() > 1 {
             println!("{name}:");
         }
-        if !data.starts_with(b"\x7fELF") {
-            eprintln!("{name}: ELF dosyası değil");
-            sys::set_status(1);
-            continue;
-        }
-        // 64 bits, and the lowest byte of a number first.
-        if data.get(4..6) != Some(&[2, 1]) {
-            eprintln!("{name}: yalnızca 64 bit, little-endian dosyalar okunur");
-            sys::set_status(1);
+        if let Err(error) = elf::check(data) {
+            eprintln!("{name}: {error}");
             continue;
         }
         let shows = |letter| options.has(letter) || !"hlS".chars().any(|letter| options.has(letter));
@@ -30,7 +25,6 @@ fn main(args: &str) {
             Some(text) => print!("{text}"),
             None => {
                 eprintln!("{name}: dosya bozuk ya da eksik");
-                sys::set_status(1);
             }
         }
     }
@@ -40,7 +34,7 @@ fn main(args: &str) {
 fn describe(data: &[u8], shows: impl Fn(char) -> bool) -> Option<String> {
     let mut out = String::new();
     let (segments, segment_size, segment_count) = (number(data, 32, 8)?, number(data, 54, 2)?, number(data, 56, 2)?);
-    let (sections, section_size, section_count) = (number(data, 40, 8)?, number(data, 58, 2)?, number(data, 60, 2)?);
+    let sections = elf::sections(data)?;
     if shows('h') {
         let kind = match number(data, 16, 2)? {
             1 => "derleyici çıktısı (REL)",
@@ -52,11 +46,11 @@ fn describe(data: &[u8], shows: impl Fn(char) -> bool) -> Option<String> {
         let machine = match number(data, 18, 2)? {
             62 => "x86-64",
             183 => "ARM64",
-            243 => "RISC-V",
+            elf::RISC_V => "RISC-V",
             _ => "bilinmiyor",
         };
         writeln!(out, "tür        {kind}\nişlemci    {machine}, 64 bit\nbaşlangıç  {:#x}", number(data, 24, 8)?).ok()?;
-        writeln!(out, "parça      {segment_count}\nbölüm      {section_count}").ok()?;
+        writeln!(out, "parça      {segment_count}\nbölüm      {}", sections.len()).ok()?;
     }
     if shows('l') {
         writeln!(out, "\nparça    dosyadaki yer  adres         dosyada   bellekte  izin").ok()?;
@@ -86,22 +80,10 @@ fn describe(data: &[u8], shows: impl Fn(char) -> bool) -> Option<String> {
     }
     if shows('S') {
         writeln!(out, "\nbölüm              adres         dosyadaki yer  boyut").ok()?;
-        // One of the sections has the names of all.
-        let names = number(data, 62, 2)?;
-        for i in 0..section_count {
-            let field = |i: usize, place, size| {
-                number(data, sections.checked_add(i * section_size)?.checked_add(place)?, size)
-            };
-            let start = field(names, 24, 8)?.checked_add(field(i, 0, 4)?)?;
-            let name = data.get(start..)?.split(|&byte| byte == 0).next()?;
-            let name = String::from_utf8_lossy(name);
-            writeln!(out, "{name:18} {:<#13x} {:<#14x} {:#x}", field(i, 16, 8)?, field(i, 24, 8)?, field(i, 32, 8)?).ok()?;
+        for section in sections {
+            let elf::Section { name, start, offset, size, .. } = section;
+            writeln!(out, "{name:18} {start:<#13x} {offset:<#14x} {size:#x}").ok()?;
         }
     }
     Some(out)
-}
-
-fn number(data: &[u8], at: usize, size: usize) -> Option<usize> {
-    let bytes = data.get(at..at.checked_add(size)?)?;
-    Some(bytes.iter().rev().fold(0, |number, &byte| number << 8 | byte as usize))
 }

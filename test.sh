@@ -581,6 +581,128 @@ expect 'kesik: dosya bozuk ya da eksik'
 expect 't1: ELF dosyası değil'
 expect 'durum 1'
 
+# One of every kind of instruction that our programs use; llvm-objdump gave the same text.
+cat >target/codes.txt <<'END'
+9736 add a4, a4, a3
+13fd addi t2, t2, -1
+7179 addi sp, sp, -48
+0b28 addi a0, sp, 408
+2501 addiw a0, a0, 0
+9c29 addw s0, s0, a0
+8d75 and a0, a0, a3
+9a41 andi a2, a2, -16
+c155 beqz a0, 0x100b4
+ed11 bnez a0, 0x1002e
+a061 j 0x1009c
+9602 jalr ra, 0(a2)
+8082 ret
+6914 ld a3, 16(a0)
+6502 ld a0, 0(sp)
+4e41 li t3, 16
+6685 lui a3, 0x1
+4110 lw a2, 0(a0)
+5a32 lw s4, 44(sp)
+87ba mv a5, a4
+8d55 or a0, a0, a3
+e188 sd a0, 0(a1)
+f406 sd ra, 40(sp)
+038e slli t2, t2, 3
+96fd srai a3, a3, 63
+8109 srli a0, a0, 2
+8d19 sub a0, a0, a4
+9d19 subw a0, a0, a4
+d984 sw s1, 48(a1)
+c02a sw a0, 0(sp)
+0000 unimp
+8e35 xor a2, a2, a3
+00b606b3 add a3, a2, a1
+00460613 addi a2, a2, 4
+0005861b addiw a2, a1, 0
+01130e3b addw t3, t1, a7
+0144b52f amoadd.d a0, s4, (s1)
+02b535af amoadd.d.rl a1, a1, (a0)
+40d5a5af amoor.w a1, a3, (a1)
+00fe7e33 and t3, t3, a5
+07fbf513 andi a0, s7, 127
+00009617 auipc a2, 0x9
+18068363 beqz a3, 0x101ee
+00055463 bge a0, zero, 0x10074
+00957663 bgeu a0, s1, 0x1007c
+08054c63 blt a0, zero, 0x1010c
+007e6363 bltu t3, t2, 0x1007e
+000b9463 bnez s7, 0x10084
+c01027f3 csrrs a5, time, zero
+02b545b3 div a1, a0, a1
+03245533 divu a0, s0, s2
+02d2d63b divuw a2, t0, a3
+0285453b divw a0, a0, s0
+00000073 ecall
+0230000f fence r, rw
+0e10106f j 0x1197c
+72e080e7 jalr ra, 1838(ra)
+001b8503 lb a0, 1(s7)
+000bc503 lbu a0, 0(s7)
+0006be03 ld t3, 0(a3)
+00039383 lh t2, 0(t2)
+0086d683 lhu a3, 8(a3)
+1406b62f lr.d.aq a2, (a3)
+555557b7 lui a5, 0x55555
+03042d03 lw s10, 48(s0)
+fc44e703 lwu a4, -60(s1)
+026383b3 mul t2, t2, t1
+031297b3 mulh a5, t0, a7
+02a5b633 mulhu a2, a1, a0
+01c3e3b3 or t2, t2, t3
+0c066593 ori a1, a2, 192
+03b56d33 rem s10, a0, s11
+02b676b3 remu a3, a2, a1
+02b5753b remuw a0, a0, a1
+1c910823 sb s1, 464(sp)
+18e6b5af sc.d a1, a4, (a3)
+01de3023 sd t4, 0(t3)
+1c911c23 sh s1, 472(sp)
+00a59533 sll a0, a1, a0
+00369713 slli a4, a3, 3
+0016959b slliw a1, a3, 1
+007895bb sllw a1, a7, t2
+00a025b3 slt a1, zero, a0
+fc07a793 slti a5, a5, -64
+0016b713 sltiu a4, a3, 1
+00a03533 sltu a0, zero, a0
+438d5c93 srai s9, s10, 56
+4036d71b sraiw a4, a3, 3
+011e5e33 srl t3, t3, a7
+0013de13 srli t3, t2, 1
+0116d61b srliw a2, a3, 17
+0073543b srlw s0, t1, t2
+40e78733 sub a4, a5, a4
+4179093b subw s2, s2, s7
+02072823 sw zero, 48(a4)
+01784833 xor a6, a6, s7
+fff3c393 xori t2, t2, -1
+00051073 csrrw zero, 0x0, a0
+0000100f fence.i
+0000 unimp
+2108 ?
+END
+python3 - target/codes <<'END'
+import struct, sys
+code = b''.join(bytes.fromhex(line.split()[0])[::-1] for line in open('target/codes.txt'))
+names = b'\0.text\0'
+sections = bytes(64) + struct.pack('<IIQQQQQQQQ', 1, 1, 6, 0x10000, 64, len(code), 0, 0, 2, 0)
+sections += struct.pack('<IIQQQQQQQQ', 0, 3, 0, 0, 64 + len(code), len(names), 0, 0, 1, 0)
+head = b'\x7fELF\2\1\1' + bytes(9) + struct.pack('<HHIQQQIHHHHHH', 2, 243, 1, 0x10000, 0, 64 + len(code) + len(names), 0, 64, 56, 0, 64, 3, 2)
+open(sys.argv[1], 'wb').write(head + code + names + sections)
+END
+target/mkdisk "$DISK" target/codes || exit 1
+boot 'objdump -d /bin/codes\rrm /bin/codes\robjdump /bin/hello | head -n 4\robjdump t1; echo durum $?\rhead -c 3000 /bin/hello > kesik\robjdump kesik\rrm kesik\robjdump -d /bin/web | tail -n 1\r' 'shutdown\r'
+printf '%s\n' "$out" | sed -nE 's/^1[0-9a-f]{4}: ([0-9a-f]+) +/\1 /p' | diff target/codes.txt - || fail 'objdump'
+expect '2000010000: [0-9a-f]+ +[a-z].*'
+expect 't1: ELF dosyası değil'
+expect 'durum 1'
+expect 'kesik: dosya bozuk ya da eksik'
+expect '[0-9a-f]+: [0-9a-f]+ +[a-z?].*'
+
 # What a program asks the kernel for. Reports wait for their reader, so none of many gets lost; the
 # kernel's memory is not in them.
 boot 'strace cat t1 > /dev/null\rstrace cat yok; echo durum $?\rstrace sh -c "seq 3 | tail -n 1" > /dev/null\rstrace find / -name "*" 2> iz > /dev/null; tail -n 1 iz\rstrace hack\ryes | strace head -n 1\r' 'rm iz\rshutdown\r'
