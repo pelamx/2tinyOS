@@ -24,7 +24,11 @@ fn main(args: &str) {
             None if sys::has_input() => "-",
             None => options.fail(),
         };
-        sys::lines(sys::load(name)).map(|line| String::from_utf8_lossy(line).into()).collect()
+        let data = sys::load(name);
+        if data.contains(&0) && !sys::has_output() {
+            return eprintln!("{name}: metin değil");
+        }
+        sys::lines(data).map(|line| String::from_utf8_lossy(line).into()).collect()
     };
     // Good enough for shuffling, not for secrets.
     let mut state = sys::time().unwrap_or(0) as u64 ^ clock();
