@@ -496,7 +496,7 @@ END
 )"
 sums=$(cd target/files && python3 -c 'import hashlib,sys
 for name in sys.argv[1:]: print(hashlib.md5(open(name,"rb").read()).hexdigest() + "  " + name)' t1 t2 t3 long)
-boot 'md5sum t1 t2 t3 long\rfile t1 /bin/ls /bin\rwhich ls cd yok\rdate +%%F\rdate "+%%u %%j %%e"\rcal 2 2024\rcal 12 2026\rdf\runame -a\rshuf -i 1-5\rmkdir -p t/a/b t/c\rtouch t/a/x t/z\rtree t\rrm -r t\rstat t1\r' 'shutdown\r'
+boot 'md5sum t1 t2 t3 long\rfile t1 /bin/ls /bin\rwhich ls cd yok\rdate +%%F\rdate "+%%u %%j %%e"\rcal 2 2024\rcal 12 2026\rdf\runame -a\rshuf -i 1-5\rshuf -n 1 /bin/hello\rshuf /bin/hello | wc -l | grep -v "^0" && echo boruya yazdı\rmkdir -p t/a/b t/c\rtouch t/a/x t/z\rtree t\rrm -r t\rstat t1\r' 'shutdown\r'
 [ "$(printf '%s\n' "$out" | grep -xE '[0-9a-f]{32}  .*')" = "$sums" ] || fail 'md5sum'
 expect 't1: ASCII metin'
 expect '/bin/ls: ELF programı, RISC-V'
@@ -512,6 +512,9 @@ expect '28 29 30 31 '
 expect '1073741824.[0-9]+.[0-9]+.%0'
 expect '2tinyOS 0.1.0 riscv64'
 [ "$(printf '%s\n' "$out" | grep -xE '[1-5]' | sort | tr -d '\n')" = 12345 ] || fail 'shuf'
+# No program code on the screen, but it may go into a pipe.
+expect '/bin/hello: metin değil'
+expect 'boruya yazdı'
 expect '├── a'
 expect '│   ├── b'
 expect '│   └── x'
