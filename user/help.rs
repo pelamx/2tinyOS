@@ -69,6 +69,7 @@ const GROUPS: [(&str, &[Command]); 9] = [
         ("od", "baytları sekizlik ya da başka biçimde gösterir"),
         ("xxd", "baytları onaltılık gösterir, -r ile geri çevirir"),
         ("readelf", "bir programın yapısını gösterir: readelf /bin/ls"),
+        ("objdump", "bir programın makine komutlarını yazar: objdump -d /bin/ls | less"),
     ]),
     ("Metin", &[
         ("grep", "desene uyan satırları bulur: grep -i elma a.txt"),

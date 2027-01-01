@@ -113,6 +113,7 @@ Parolalar yalnızca tuzlanmış ve yavaşlatılmış özet (PBKDF2, SHA-256, 600
 | `wc`, `nl`, `tac`, `rev`, `strings`, `hex` | `wc -l -w -m -c`, `nl -b -w -s -v`, `strings -n`, `hex -s -n` |
 | `base64`, `sha256sum` | `base64 -d -w`, `sha256sum -c` |
 | `file`, `stat`, `tree`, `which`, `df` | `file -b`, `tree -a -d -L`, `df -h` |
+| `objdump` | `objdump -d /bin/hello` programın RISC-V komutlarını yazar. Kayan noktalı komutlar ve tanınmayanlar `?` görünür; fonksiyon adı yok |
 | `xxd`, `readelf` | `xxd -s -l -c -g -u -p`, `xxd a > b` ve değiştirdikten sonra `xxd -r b > a`; `readelf -h -l -S` |
 | `join`, `split`, `shuf`, `column`, `fmt`, `expand`, `truncate` | `join -t`, `split -l -b`, `shuf -n -i -e`, `column -s`, `fmt -w`, `expand -t`, `truncate -s` |
 | `date`, `cal`, `uname` | `date '+%d.%m.%Y %H:%M'`, `cal 12 2026`, `uname -a` |
