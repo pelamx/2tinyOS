@@ -87,7 +87,7 @@ açılışta ad ve parola sorulur. Her kullanıcının yalnızca kendisinin gire
 | `chmod`, `chown` | `chmod +x betik`, `chmod 600 gizli.txt`, `chmod -R o-rwx belge`, `chown ali a.txt` |
 | `whoami`, `id`, `exit` | Kim olduğunu yazar, oturumu kapatır |
 
-Parolalar yalnızca tuzlanmış ve yavaşlatılmış özet (PBKDF2, SHA-256) olarak durur. Unutulan yönetici parolası geri alınamaz.
+Parolalar yalnızca tuzlanmış ve yavaşlatılmış özet (PBKDF2, SHA-256, 600.000 tur) olarak durur; daha az turla saklanmış eski bir parola ilk doğru girişte yenilenir. Unutulan yönetici parolası geri alınamaz.
 
 ### Programlar
 

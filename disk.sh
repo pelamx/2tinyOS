@@ -8,7 +8,9 @@ rustc --edition=2024 -o target/mkdisk tools/mkdisk.rs
 for source in user/*.rs; do
     name=$(basename "$source" .rs)
     [ "$name" != sys ] || continue # shared code, not a program
-    rustc --edition=2024 -Copt-level=z -Clto -Ccodegen-units=1 -Cpanic=abort -Cstrip=symbols -Clink-arg=-Tuser/user.ld -Clink-arg=--nmagic \
+    # Whoever guesses passwords uses the fastest code, so these need it too.
+    case $name in adduser | login | passwd | su) level=3 ;; *) level=z ;; esac
+    rustc --edition=2024 -Copt-level=$level -Clto -Ccodegen-units=1 -Cpanic=abort -Cstrip=symbols -Clink-arg=-Tuser/user.ld -Clink-arg=--nmagic \
         --target riscv64gc-unknown-none-elf -o "target/user/$name" "$source"
 done
 # web and apt are the only programs with libraries: Cargo.lock pins their exact versions and checksums.
