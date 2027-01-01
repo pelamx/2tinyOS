@@ -19,7 +19,7 @@ pub fn run() -> ! {
                 Err(Error::NotFound) => b"/bin/sh",
                 _ => b"/bin/login",
             };
-            match program::start(&Name::ROOT, name, b"", [ptr::null_mut(); 3], 0) {
+            match program::start(&Name::ROOT, name, b"", [ptr::null_mut(); 4], 0) {
                 Ok(id) => shell = id,
                 Err(error) => {
                     print!(name, ": ", error.text(), "\n");

@@ -169,6 +169,14 @@ pub fn spawn(words: &[String], input: usize, output: usize, job: usize) -> Resul
     syscall(SPAWN, [line.as_ptr().addr(), line.len(), messages() << 16 | output << 8 | input, job])
 }
 
+/// Like spawn, but a report of every system call goes into `trace`, the writer's end of a pipe. Programs
+/// like su do not get their owner's rights then.
+pub fn spawn_traced(words: &[String], trace: usize) -> Result<usize, Error> {
+    let line = words.join("\0");
+    let pipes = trace << 24 | messages() << 16 | OUTPUT << 8 | INPUT;
+    syscall(SPAWN, [line.as_ptr().addr(), line.len(), pipes, 0])
+}
+
 /// The exit status of a program after Ctrl-C. From 128 on, it did not end by itself.
 pub const INTERRUPTED: usize = 130;
 

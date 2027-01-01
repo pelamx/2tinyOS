@@ -50,6 +50,11 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
     // SAFETY: the trap entry passes the running task's saved registers.
     let reg = |i: usize| unsafe { (*frame).0[i] };
     let (a0, a1, a2, a3) = (reg(10), reg(11), reg(12), reg(13));
+    if task::trace_is_full() {
+        // Asks again later, like READ_KEY.
+        task::set_sleep(1);
+        return task::schedule();
+    }
     let result = match reg(17) {
         EXIT => {
             task::exit_current(a0 as u8);
@@ -103,8 +108,9 @@ pub fn handle(frame: *mut Frame) -> *mut Frame {
             task::close_pipe(a0);
             Ok(0)
         }
-        // a2 has a byte each for the ends for the input, the output and messages.
-        SPAWN => spawn(a0, a1, [a2 & 255, a2 >> 8 & 255, a2 >> 16 & 255], a3),
+        // a2 has a byte each for the ends for the input, the output and messages, and for the end that gets
+        // a report of every system call; 0 is none.
+        SPAWN => spawn(a0, a1, [a2 & 255, a2 >> 8 & 255, a2 >> 16 & 255, a2 >> 24 & 255], a3),
         // Returns the exit status.
         WAIT if task::is_alive(a0) => {
             task::set_sleep(1);
@@ -191,7 +197,7 @@ fn pipe(place: usize) -> Option<&'static mut Pipe> {
 }
 
 /// The program's memory at `start` has the name of the new one and its arguments, with zeros between.
-fn spawn(start: usize, len: usize, pipes: [usize; 3], job: usize) -> Result<usize, Error> {
+fn spawn(start: usize, len: usize, pipes: [usize; 4], job: usize) -> Result<usize, Error> {
     // The stack for system calls is too small for this.
     let page = mem::alloc().ok_or(Error::NoMemory)?;
     // SAFETY: a page is that many bytes, and every value is valid for them.
@@ -204,7 +210,7 @@ fn spawn(start: usize, len: usize, pipes: [usize; 3], job: usize) -> Result<usiz
     result
 }
 
-fn spawn_from(buf: &mut [u8], start: usize, pipes: [usize; 3], job: usize) -> Result<usize, Error> {
+fn spawn_from(buf: &mut [u8], start: usize, pipes: [usize; 4], job: usize) -> Result<usize, Error> {
     task::copy_from_user(start, buf).ok_or(Error::BadAddress)?;
     let end = buf.iter().position(|&byte| byte == 0).unwrap_or(buf.len());
     let args = buf.get(end + 1..).unwrap_or(&[]);
@@ -213,13 +219,18 @@ fn spawn_from(buf: &mut [u8], start: usize, pipes: [usize; 3], job: usize) -> Re
         crate::selftest::request(args);
         return Ok(0);
     }
-    program::start(task::folder(), &buf[..end], args, pipes.map(task::pipe), job)
+    let mut ends = pipes.map(task::pipe);
+    if pipes[3] == 0 {
+        ends[3] = ptr::null_mut();
+    }
+    program::start(task::folder(), &buf[..end], args, ends, job)
 }
 
 /// Stores the result and moves past the ecall instruction.
 fn finish(frame: *mut Frame, result: isize) {
     // SAFETY: as in handle; no other reference to the registers exists here.
     unsafe {
+        task::trace(&(*frame).0, result);
         (*frame).0[0] += 4;
         (*frame).0[10] = result as usize;
     }

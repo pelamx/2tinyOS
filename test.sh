@@ -38,7 +38,7 @@ boot() {
 }
 
 boot 'help\recho merhaba\recho abX\177c\recho aş\177b\ryok\r' 'uptime\rmem\rshutdown\r'
-expect 'Kabuk +cd pwd write sh xargs ps kill mem uptime shutdown help'
+expect 'Kabuk +cd pwd write sh xargs ps kill strace mem uptime shutdown help'
 expect 'merhaba'
 expect 'abc'
 expect 'ab'
@@ -581,6 +581,20 @@ expect 'kesik: dosya bozuk ya da eksik'
 expect 't1: ELF dosyası değil'
 expect 'durum 1'
 
+# What a program asks the kernel for. Reports wait for their reader, so none of many gets lost; the
+# kernel's memory is not in them.
+boot 'strace cat t1 > /dev/null\rstrace cat yok; echo durum $?\rstrace sh -c "seq 3 | tail -n 1" > /dev/null\rstrace find / -name "*" 2> iz > /dev/null; tail -n 1 iz\rstrace hack\ryes | strace head -n 1\r' 'rm iz\rshutdown\r'
+expect 'read_file\("t1", ".*"\.\.\.\) = [0-9]+'
+expect 'read_file\("yok", ""\) = dosya bulunamadı'
+expect 'durum 1'
+expect 'spawn\("seq\\03"\) = [0-9]+'
+expect 'bitti, durum 0'
+expect 'write\("(\\0){16}", 0\) = geçersiz adres'
+expect 'bitti, durum 137'
+expect 'read_input\("y\\ny.*"\.\.\., 0\) = [0-9]+'
+boot 'strace sh -c "i=0; while [ \$i -lt 300 ]; do i=\$((i+1)); cd .; cd .; cd .; cd .; cd .; cd .; cd .; cd .; cd .; cd .; done" 2>&1 | { sleep 5; grep -c "^change_folder"; }\r' 'shutdown\r'
+expect '3000'
+
 # Lines that arrive in several parts.
 same "$(cat <<'END'
 seq 9000 | grep -n -C 1 "^4.00$"
@@ -903,6 +917,11 @@ printf '%s\n' "$raw" | grep -qE '^drwx------.ali.0.*ali/$' || fail 'home'
 printf '%s\n' "$raw" | grep -qE '^-rwsr-xr-x.root.*su$' || fail 'su has no rights'
 printf '%s\n' "$raw" | grep -qE '^-rw-r-----.ali.2.*a$' || fail 'chmod'
 printf '%s\n' "$raw" | grep -qE 'kok1|ali1' && fail 'a password on the screen'
+# Whoever watches su would see the passwords, so it must not get root's rights then.
+boot 'ali\rali1\r' 'strace su -c whoami\rkok1\r' 'shutdown\r'
+expect '/etc/passwords: izin yok'
+expect 'read_file\("/etc/passwords", ""\) = izin yok'
+printf '%s\n' "$out" | grep -qx root && fail 'strace su'
 # How a password looked when it was stored with fewer rounds; at the end, ali gets it.
 old=$(python3 -c 'import hashlib; print(hashlib.pbkdf2_hmac("sha256", b"yeni", b"tuz", 20000).hex())')
 boot 'ali\rali1\r' 'su -c whoami\ryanlis\r' 'su -c "whoami; cat /sir"\rkok1\r' 'su\rkok1\r' '\003echo $?hala\rloop &\rchown ali sir\rcd /\rchown ali sir\rexit\r' \

@@ -1,6 +1,6 @@
 # 2tinyOS
 
-Rust ile sıfırdan yazılmış, çok küçük bir RISC-V işletim sistemi. Açılış dosyası **13.014 bayt**
+Rust ile sıfırdan yazılmış, çok küçük bir RISC-V işletim sistemi. Açılış dosyası **13.362 bayt**
 (Rust 1.101 ile) ve dış kütüphane kullanmıyor. QEMU'da çalışır; gerçek donanımda denenmedi.
 
 Bu boyutun içinde şunlar var:
@@ -98,6 +98,7 @@ Parolalar yalnızca tuzlanmış ve yavaşlatılmış özet (PBKDF2, SHA-256, 600
 |---|---|
 | `sh`, `xargs` | `sh betik [parametre...]`, `sh -c "komutlar"`, `ls \| xargs -n 1 wc` |
 | `ps`, `kill`, `mem`, `uptime`, `shutdown` | Görevleri listeler, `kill <no>` birini durdurur, boş bellek, açık kalma süresi, kapatma |
+| `strace` | `strace cat a.txt` programın çekirdekten istediklerini gösterir, `2> iz.txt` ile dosyaya; `su` gibi programlar izlenirken sahibinin yetkisini almaz |
 | `ls` | `-l -a -h -S -t -r -R -d`; `-l` izin, sahip, boyut ve tarih gösterir |
 | `cp`, `mv`, `rm` | `cp -r -n -v`, `mv -n -v`, `rm -r -f -i -v`; `rm -r` içindekileri sormadan siler |
 | `mkdir`, `rmdir`, `touch` | `mkdir -p -v`, `rmdir -v`, `touch -c`; `touch` var olan dosyanın tarihini şimdiye alır |

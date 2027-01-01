@@ -19,6 +19,7 @@ const GROUPS: [(&str, &[Command]); 9] = [
         ("xargs", "gelen adları komuta parametre yapar: ls | xargs wc"),
         ("ps", "çalışan görevleri listeler"),
         ("kill", "bir görevi durdurur: kill 3"),
+        ("strace", "programın sistem çağrılarını gösterir: strace cat a.txt"),
         ("mem", "boş belleği yazar"),
         ("uptime", "sistem ne kadardır açık"),
         ("shutdown", "sistemi kapatır"),
