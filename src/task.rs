@@ -38,6 +38,8 @@ struct Task {
     /// The input, the output and what the program opened itself. Null without a pipe. Even places are
     /// for reading, odd ones for writing.
     pipes: [*mut Pipe; MAX_PIPES],
+    /// The writer's end that gets a report of every system call, or null.
+    trace: *mut Pipe,
     /// Only user programs have one.
     space: Option<AddressSpace>,
     wake_at: u64,
@@ -62,6 +64,7 @@ impl Task {
     fn free(&'static mut self) {
         self.space = None;
         self.pipes.iter().enumerate().for_each(|(i, &pipe)| pipe::close(pipe, i % 2 == 1));
+        pipe::close(self.trace, true);
         // SAFETY: the page came from alloc, and nothing refers to the task any more.
         mem::free(unsafe { &mut *ptr::from_mut(self).cast() });
     }
@@ -168,7 +171,7 @@ pub fn spawn_user(
     folder: &Name,
     (space, entry): (AddressSpace, usize),
     args_len: usize,
-    pipes: [*mut Pipe; 3],
+    pipes: [*mut Pipe; 4],
     job: usize,
     owner: Option<u32>,
 ) -> Option<usize> {
@@ -189,11 +192,14 @@ pub fn spawn_user(
         task.frame = frame;
         task.name = *name;
         task.folder = *folder;
+        let [pipes @ .., trace] = pipes;
         // Writers' ends have odd places, so 2 stays empty.
         for (place, pipe) in [0, 1, 3].into_iter().zip(pipes) {
             pipe::share(pipe, place != 0);
             task.pipes[place] = pipe;
         }
+        pipe::share(trace, true);
+        task.trace = trace;
         task.space = Some(space);
         task.next = table.console;
         let console = table.console;
@@ -398,6 +404,34 @@ pub fn print_user(start: usize, len: usize, pipe: Option<&mut Pipe>) -> Option<(
         }
     }
     Some(())
+}
+
+/// Where the current program's system calls are reported; None if nobody reads it.
+fn trace_pipe() -> Option<&'static mut Pipe> {
+    // SAFETY: as in current_space; the task has this end, so the pipe exists.
+    unsafe { (*current()).trace.as_mut() }.filter(|pipe| pipe.readers > 0 && !pipe.is_broken)
+}
+
+/// Whether the current program must wait until somebody has read the reports of its system calls.
+pub fn trace_is_full() -> bool {
+    trace_pipe().is_some_and(|pipe| pipe.len >= pipe.limit)
+}
+
+/// Reports a system call: its number, arguments and result, and the start of what the first and the
+/// second pair of arguments point to, with zeros where there is nothing.
+pub fn trace(registers: &[usize], result: isize) {
+    let Some(pipe) = trace_pipe() else { return };
+    let args = &registers[10..14];
+    for value in [registers[17], args[0], args[1], args[2], args[3], result as usize] {
+        value.to_le_bytes().into_iter().for_each(|byte| _ = pipe.put(byte));
+    }
+    for pair in args.chunks(2) {
+        for i in 0..NAME_SIZE {
+            let addr = pair[0].checked_add(i).filter(|_| i < pair[1]);
+            let byte = addr.and_then(|addr| current_space().as_mut()?.read_byte(addr));
+            pipe.put(byte.unwrap_or(0));
+        }
+    }
 }
 
 /// Marks the current task as asleep; it stops running at the next switch.

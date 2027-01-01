@@ -9,7 +9,8 @@ use crate::pipe::Pipe;
 use crate::{storage, task};
 
 /// Looks for the program in /bin and then in the folder, starts it and returns its number.
-pub fn start(folder: &Name, name: &[u8], args: &[u8], pipes: [*mut Pipe; 3], job: usize) -> Result<usize, Error> {
+/// The last pipe is for the reports of its system calls.
+pub fn start(folder: &Name, name: &[u8], args: &[u8], pipes: [*mut Pipe; 4], job: usize) -> Result<usize, Error> {
     let loaded = storage::with(|fs| {
         // A file in the folder must not take the place of a system program: it may be somebody else's.
         let bin = Name::new(folder, b"/bin")?;
@@ -22,7 +23,8 @@ pub fn start(folder: &Name, name: &[u8], args: &[u8], pipes: [*mut Pipe; 3], job
             result => result,
         }?;
         let rights = fs.rights(&path)?;
-        let owner = (rights.mode & AS_OWNER != 0).then_some(rights.owner);
+        // Whoever watches a program must not see what only its owner may.
+        let owner = (rights.mode & AS_OWNER != 0 && pipes[3].is_null()).then_some(rights.owner);
         Ok(load(fs, file, args).map(|program| (path, program, owner)))
     })?;
     loaded
